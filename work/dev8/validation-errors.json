@@ -1,0 +1,193 @@
+{
+  "steps": [
+    {
+      "op": "object",
+      "name": "Датчик",
+      "parent": [
+        "Группа"
+      ]
+    },
+    {
+      "op": "group",
+      "name": "Группа"
+    },
+    {
+      "op": "object",
+      "name": "Узел",
+      "parameters": [
+        {
+          "name": "А",
+          "type": "REAL",
+          "value": 1.5
+        },
+        {
+          "name": "Б",
+          "type": "REAL",
+          "value": 2
+        },
+        {
+          "name": "В",
+          "type": "REAL",
+          "value": 0
+        },
+        {
+          "name": "Разрешён",
+          "type": "BOOL",
+          "value": true
+        }
+      ]
+    },
+    {
+      "op": "link",
+      "source": [
+        "Узел",
+        "А"
+      ],
+      "target": [
+        "Узел",
+        "Б"
+      ]
+    },
+    {
+      "op": "link",
+      "source": [
+        "Узел",
+        "Б"
+      ],
+      "target": [
+        "Узел",
+        "В"
+      ]
+    },
+    {
+      "op": "link",
+      "source": [
+        "Узел",
+        "В"
+      ],
+      "target": [
+        "Узел",
+        "А"
+      ]
+    },
+    {
+      "op": "link",
+      "source": [
+        "Узел",
+        "Разрешён"
+      ],
+      "target": [
+        "Узел",
+        "А"
+      ]
+    },
+    {
+      "op": "link",
+      "source": [
+        "Узел",
+        "Б"
+      ],
+      "target": [
+        "Узел",
+        "Б"
+      ]
+    },
+    {
+      "op": "screen",
+      "name": "Панель",
+      "parent": [
+        "Узел"
+      ],
+      "elements": [
+        {
+          "name": "Режим",
+          "kind": "Текст",
+          "text": "Режим",
+          "x": 10,
+          "y": 10,
+          "width": 100,
+          "height": 36
+        }
+      ]
+    },
+    {
+      "op": "bind",
+      "name": "Панель",
+      "parent": [
+        "Узел"
+      ],
+      "bindings": [
+        {
+          "element": "Режим",
+          "property": "text",
+          "source": [
+            "Узел",
+            "А"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "bind",
+      "name": "Панель",
+      "parent": [
+        "Узел"
+      ],
+      "bindings": [
+        {
+          "element": "Режим",
+          "property": "text",
+          "source": [
+            "Узел",
+            "В"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "bind",
+      "name": "Панель",
+      "parent": [
+        "Узел"
+      ],
+      "bindings": [
+        {
+          "element": "Ошибочный",
+          "property": "visible",
+          "source": [
+            "Узел",
+            "А"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "commands",
+      "name": "Панель",
+      "parent": [
+        "Узел"
+      ],
+      "commands": [
+        {
+          "element": "Режим",
+          "target": [
+            "Узел",
+            "Привод",
+            "Пуск"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "parameter",
+      "name": "Узел",
+      "parameters": [
+        {
+          "name": "Флаг",
+          "type": "BOOL",
+          "value": 42
+        }
+      ]
+    }
+  ]
+}

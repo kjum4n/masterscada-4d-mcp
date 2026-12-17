@@ -1,0 +1,5 @@
+* text=auto eol=lf
+# These recipes have a byte-level SHA-256 check. Keep original bytes.
+/work/dev8/example.json -text
+/work/dev8/reserve.json -text
+/work/dev8/validation-errors.json -text
