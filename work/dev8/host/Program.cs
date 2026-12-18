@@ -38,10 +38,10 @@ record Tag(string name, string type, string value);
 record Graphic(string name,string kind,int x,int y,int width,int height,string fill,string text,string color,int font_size);
 record HmiInput(string[] source,string element,string property);
 record Command(string element,string[] target);
-record Step(string op, string name, string[] parent, Tag[] parameters, string[] source, string[] target,string template,int width,int height,string background,Graphic[] elements,HmiInput[] bindings,Command[] commands);
+record Step(string op, string name, string[] parent, Tag[] parameters, string[] source, string[] target,string template,int width,int height,string background,Graphic[] elements,HmiInput[] bindings,Command[] commands, string algorithm, StUnit unit,GraphSpec graph,GraphSpec previous,ShapeSpec[] shapes=null,Tag[] samples=null,Tag[] flags=null);
 record Request(Step[] steps);
 
-class Probe
+partial class Probe
 {
     [STAThread]
     static int Main(string[] args)
@@ -74,6 +74,9 @@ class Probe
     static string Canonical(string type, string value) => type switch {
         "BOOL" => bool.Parse(value).ToString(),
         "INT" => short.Parse(value,CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture),
+        "LINT" => long.Parse(value,CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture),
+        "LREAL" => double.Parse(value.Replace(',','.'),NumberStyles.Float,CultureInfo.InvariantCulture).ToString("R",CultureInfo.InvariantCulture),
+        "DWORD" => uint.Parse(value,CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture),
         "DINT" => int.Parse(value,CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture),
         "REAL" => float.Parse(value.Replace(',','.'),NumberStyles.Float,CultureInfo.InvariantCulture).ToString("R",CultureInfo.InvariantCulture),
         _ => throw new Exception("Unsupported parameter type")
@@ -92,6 +95,7 @@ class Probe
         var bin = AppContext.BaseDirectory;
         var lab = Path.GetFullPath(Path.Combine(bin,".."));
         var folder = Path.Combine(lab,"demo");
+        if(mode=="native")return Native(bin,lab);
         Request req = null;
         if (mode != "baseline") {
             if (mode is not ("apply" or "verify" or "compile")) throw new Exception("Invalid operation");
@@ -130,6 +134,12 @@ class Probe
         foreach(var step in req.steps) {
             try {
                 var (row,edited) = step.op switch {
+                    "sample_objects"=>FixtureInstances(root,step,verify),
+                    "shapes"=>FixtureShapes(root,step,verify),
+                    "graph"=>Graph(root,step,verify),
+                    "structured"=>Structured(root,step,verify),
+                    "sim"=>Sim(root,step,verify),
+                    "sim_buttons"=>Commands(root,step,verify),
                     "isolate_example"=>IsolateExample(root,verify),
                     "startup"=>Startup(root,step,verify),
                     "commands"=>Commands(root,step,verify),
@@ -212,6 +222,13 @@ class Probe
         foreach(var b in step.commands) {
             var dest=Signal(root,b.target);
             var equipment=dest.Parent;
+            bool toggle=false;
+            if(step.op=="sim_buttons"){
+                if(owner.DisplayName!="Стенд" || equipment.Id!=owner.Id || Providers(dest).Any()
+                   || dest.GetService<ValueTypeService>().ValueTypeString!="BOOL" ||
+                   !dest.DisplayName.StartsWith("Cmd",StringComparison.Ordinal))
+                    throw new Exception("Not a local simulation button");
+            } else {
             if(equipment.ItemType.TypeName!=InstanceType || equipment.Parent.Id!=owner.Id ||
                dest.GetService<ValueTypeService>().ValueTypeString!="BOOL" || Providers(dest).Any())
                 throw new Exception("Expected a local, unconnected equipment input");
@@ -223,7 +240,8 @@ class Probe
             };
             if(!allowed) throw new Exception("Not a demo command input: "+dest.DisplayName);
             CheckReference(equipment,Library(root,"BaseObjects","ObjectRoot",template.DisplayName));
-            bool toggle=dest.DisplayName=="РМУ";
+            toggle=dest.DisplayName=="РМУ";
+            }
             var button=Find(elements,b.element,UsageType) ?? throw new Exception("Button not found: "+b.element);
             CheckReference(button,Library(root,"HMI","Mnemoschemes","Диалог",toggle?"Кнопка с фиксацией":"Кнопка"));
             const string key="Designer.Layout.IsChecked";

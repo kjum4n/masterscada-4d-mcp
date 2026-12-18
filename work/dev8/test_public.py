@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 SUITES = ('readers', 'store', 'check_unit', 'commit_unit', 'diff_unit', 'doctor_unit',
           'export_unit', 'graph_unit', 'lint_unit', 'preview_unit', 'scenario_unit',
-          'screen_unit', 'smoke_unit', 'validate_unit')
+          'screen_unit', 'smoke_unit', 'validate_unit','simulation_unit','st_unit','diagram_unit','blocks_unit','native_unit','topology_unit','advanced_unit','logic_unit','existing_unit','assets_unit','equipment_unit')
 
 
 def main():
@@ -26,13 +26,15 @@ def main():
             for file in source.iterdir():
                 if file.suffix != '.py' and file.name not in {
                         'example.json', 'reserve.json', 'validation-errors.json',
-                        'Program.cs', 'Probe.csproj', 'setup.ps1'}:
+                        'Assets.cs','Library.cs','Advanced.cs','Topology.cs','Native.cs','Graph.cs','lad_example.json','fbd_timers.json','fbd_counters.json','lad_blocks.json','patch_count.json','patch_lad.json','patch_pulse.json','fbd_example.json','lad_edit.json','fbd_edit.json',
+                        'Structured.cs','st_channels.json','st_example.json','Simulation.cs','Program.cs', 'Probe.csproj', 'setup.ps1'}:
                     continue
                 if file.resolve() != file or not file.is_file() or file.stat().st_nlink != 1:
                     raise RuntimeError('Unexpected source entry: ' + file.name)
                 shutil.copyfile(file, dest / file.name)
         scripts = temp / 'work/dev8'
         env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1', PYTHONPATH='')
+        env.pop('MS4D_TRUSTED_TEST_HOST',None)
         for name in SUITES:
             print('Testing', name, flush=True)
             subprocess.run([sys.executable, '-B', str(scripts / ('test_' + name + '.py'))],

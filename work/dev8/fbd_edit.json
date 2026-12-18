@@ -1,0 +1,192 @@
+{
+  "spec": {
+    "owner": "LogicGate",
+    "language": "FBD",
+    "name": "GateLogic",
+    "inputs": [
+      "StartA",
+      "StartB",
+      "Fault"
+    ],
+    "outputs": [
+      "RunQ"
+    ],
+    "blocks": [
+      {
+        "name": "AnyStart",
+        "type": "XOR",
+        "x": 200,
+        "y": 100
+      },
+      {
+        "name": "Healthy",
+        "type": "NOT",
+        "x": 200,
+        "y": 350
+      },
+      {
+        "name": "Permit",
+        "type": "AND",
+        "x": 520,
+        "y": 160
+      },
+      {
+        "name": "InvertResult",
+        "type": "NOT",
+        "x": 810,
+        "y": 160
+      }
+    ],
+    "wires": [
+      {
+        "source": "StartA",
+        "target": "AnyStart.IN1"
+      },
+      {
+        "source": "StartB",
+        "target": "AnyStart.IN2"
+      },
+      {
+        "source": "Fault",
+        "target": "Healthy.IN"
+      },
+      {
+        "source": "AnyStart.Q",
+        "target": "Permit.IN1"
+      },
+      {
+        "source": "Healthy.Q",
+        "target": "Permit.IN2"
+      },
+      {
+        "source": "Permit.Q",
+        "target": "InvertResult.IN"
+      },
+      {
+        "source": "InvertResult.Q",
+        "target": "RunQ"
+      }
+    ]
+  },
+  "frames": [
+    {
+      "scan": 30,
+      "inputs": {},
+      "expect": {
+        "RunQ": true
+      }
+    },
+    {
+      "scan": 35,
+      "inputs": {
+        "StartA": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 38,
+      "inputs": {},
+      "expect": {
+        "RunQ": false
+      }
+    },
+    {
+      "scan": 40,
+      "inputs": {
+        "StartA": false
+      },
+      "expect": {}
+    },
+    {
+      "scan": 43,
+      "inputs": {},
+      "expect": {
+        "RunQ": true
+      }
+    },
+    {
+      "scan": 45,
+      "inputs": {
+        "Fault": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 48,
+      "inputs": {},
+      "expect": {
+        "RunQ": true
+      }
+    },
+    {
+      "scan": 50,
+      "inputs": {
+        "StartB": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 53,
+      "inputs": {},
+      "expect": {
+        "RunQ": true
+      }
+    },
+    {
+      "scan": 55,
+      "inputs": {
+        "Fault": false
+      },
+      "expect": {}
+    },
+    {
+      "scan": 58,
+      "inputs": {},
+      "expect": {
+        "RunQ": false
+      }
+    },
+    {
+      "scan": 60,
+      "inputs": {
+        "StartB": false
+      },
+      "expect": {}
+    },
+    {
+      "scan": 63,
+      "inputs": {},
+      "expect": {
+        "RunQ": true
+      }
+    },
+    {
+      "scan": 65,
+      "inputs": {
+        "Fault": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 68,
+      "inputs": {},
+      "expect": {
+        "RunQ": true
+      }
+    },
+    {
+      "scan": 70,
+      "inputs": {
+        "Fault": false,
+        "StartA": true,
+        "StartB": true
+      }
+    },
+    {
+      "scan": 73,
+      "expect": {
+        "RunQ": true
+      }
+    }
+  ]
+}

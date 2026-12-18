@@ -1,0 +1,171 @@
+{
+  "owner": "RelayBlocks",
+  "edits": [
+    {
+      "name": "EdgeA",
+      "type": "F_TRIG"
+    },
+    {
+      "name": "CounterA",
+      "pv": 3
+    },
+    {
+      "name": "PauseA",
+      "pt_ms": 1200
+    }
+  ],
+  "frames": [
+    {
+      "scan": 26,
+      "inputs": {
+        "ClearCmd": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 29,
+      "inputs": {
+        "ClearCmd": false
+      },
+      "expect": {
+        "Delayed": false,
+        "Front": false,
+        "Counted": false,
+        "ValueNow": 0
+      }
+    },
+    {
+      "scan": 35,
+      "inputs": {
+        "Push": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 37,
+      "inputs": {},
+      "expect": {
+        "Delayed": false,
+        "Front": false,
+        "Counted": false,
+        "ValueNow": 1
+      }
+    },
+    {
+      "scan": 43,
+      "inputs": {},
+      "expect": {
+        "Delayed": false,
+        "Front": false,
+        "Counted": false,
+        "ValueNow": 1
+      }
+    },
+    {
+      "scan": 51,
+      "inputs": {},
+      "expect": {
+        "Delayed": true,
+        "Front": false,
+        "Counted": false,
+        "ValueNow": 1
+      }
+    },
+    {
+      "scan": 54,
+      "inputs": {
+        "Push": false
+      },
+      "expect": {
+        "Delayed": false,
+        "Front": true,
+        "Counted": false,
+        "ValueNow": 1
+      }
+    },
+    {
+      "scan": 56,
+      "inputs": {},
+      "expect": {
+        "Delayed": false,
+        "Front": false,
+        "Counted": false,
+        "ValueNow": 1
+      }
+    },
+    {
+      "scan": 59,
+      "inputs": {
+        "Push": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 62,
+      "inputs": {},
+      "expect": {
+        "Delayed": false,
+        "Front": false,
+        "Counted": false,
+        "ValueNow": 2
+      }
+    },
+    {
+      "scan": 65,
+      "inputs": {
+        "Push": false
+      },
+      "expect": {
+        "Delayed": false,
+        "Front": true,
+        "Counted": false,
+        "ValueNow": 2
+      }
+    },
+    {
+      "scan": 68,
+      "inputs": {
+        "Push": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 71,
+      "inputs": {},
+      "expect": {
+        "Delayed": false,
+        "Front": false,
+        "Counted": true,
+        "ValueNow": 3
+      }
+    },
+    {
+      "scan": 84,
+      "inputs": {},
+      "expect": {
+        "Delayed": true,
+        "Front": false,
+        "Counted": true,
+        "ValueNow": 3
+      }
+    },
+    {
+      "scan": 87,
+      "inputs": {
+        "ClearCmd": true,
+        "Push": false
+      },
+      "expect": {}
+    },
+    {
+      "scan": 90,
+      "inputs": {},
+      "expect": {
+        "Delayed": false,
+        "Front": false,
+        "Counted": false,
+        "ValueNow": 0
+      }
+    }
+  ]
+}

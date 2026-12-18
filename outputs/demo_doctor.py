@@ -12,9 +12,9 @@ else:
     from demo_package import VERSION,PACKAGES,SPECS,FIREBIRD_SHA256
 
 ROOT=Path(__file__).resolve().parents[1]
-MODULES=('masterscada_mcp','demo_store','demo_scenarios','demo_package','demo_doctor',
+MODULES=('equipment','logic_assets','logic_enum','logic_existing','logic_timer','logic_bits','logic_model','logic_ops','logic_runtime','native_advanced','native_signals','native_topology','native_replay','native_batch','native_program','masterscada_mcp','demo_diagram','diagram_svg','demo_st','demo_simulation','demo_bench','demo_bench_worker','demo_store','demo_scenarios','demo_package','demo_doctor',
          'demo_inventory','demo_lint','demo_diff','demo_graph','demo_check','demo_validate')
-HELPERS=('client.py','setup.ps1','host/Program.cs','host/Probe.csproj','doctor.py','screen_demo.py','check_screen.py','validate_steps.py','validation-errors.json','smoke.py','export_demo.py','find_demo.py')
+HELPERS=('host/Assets.cs','host/Library.cs','host/Advanced.cs','host/Topology.cs','native_stage.py','host/Native.cs','client.py','host/Graph.cs','fbd_example.json','fbd_timers.json','fbd_counters.json','lad_blocks.json','patch_count.json','patch_lad.json','patch_pulse.json','lad_example.json','fbd_edit.json','lad_edit.json','diagram.py','host/Structured.cs','st_channels.json','st_example.json','st_demo.py','host/Simulation.cs','setup.ps1','host/Program.cs','host/Probe.csproj','doctor.py','screen_demo.py','check_screen.py','validate_steps.py','validation-errors.json','smoke.py','export_demo.py','find_demo.py')
 COMPONENTS=('InSAT.Framework.Core.dll','MasterSCADA.View.dll','MasterSCADA.Controllers.dll',
             'ms4d.deps.json','Probe.deps.json','Probe.runtimeconfig.json')
 MIN_FREE=2*1024**3

@@ -319,7 +319,7 @@ def rollback(expected,dry_run,expected_restore_sha256=None):
 
 
 def invoke(job,mode,request):
-    if mode not in ('apply','verify','compile') or not re.fullmatch('[0-9a-f]{32}',job):
+    if mode not in ('apply','verify','compile','native') or not re.fullmatch('[0-9a-f]{32}',job):
         raise ToolError('Invalid local operation')
     binary=local(lab/'bin',directory=True)
     local(binary/'Probe.dll')

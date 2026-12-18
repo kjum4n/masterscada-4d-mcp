@@ -1,0 +1,320 @@
+{
+  "spec": {
+    "owner": "StBench",
+    "name": "CycleDemo",
+    "definitions": [
+      {
+        "name": "DualCheck",
+        "variables": [
+          {
+            "name": "LeftOk",
+            "direction": "input",
+            "type": "BOOL"
+          },
+          {
+            "name": "RightOk",
+            "direction": "input",
+            "type": "BOOL"
+          },
+          {
+            "name": "Agreed",
+            "direction": "output",
+            "type": "BOOL"
+          }
+        ],
+        "body": "Agreed := LeftOk AND RightOk;"
+      }
+    ],
+    "variables": [
+      {
+        "name": "PulseIn",
+        "type": "BOOL",
+        "direction": "input"
+      },
+      {
+        "name": "ResetIn",
+        "type": "BOOL",
+        "direction": "input"
+      },
+      {
+        "name": "InitValue",
+        "type": "INT",
+        "direction": "local",
+        "initial": 7
+      },
+      {
+        "name": "Rising",
+        "type": "BOOL",
+        "direction": "output"
+      },
+      {
+        "name": "Falling",
+        "type": "BOOL",
+        "direction": "output"
+      },
+      {
+        "name": "OnQ",
+        "type": "BOOL",
+        "direction": "output"
+      },
+      {
+        "name": "OffQ",
+        "type": "BOOL",
+        "direction": "output"
+      },
+      {
+        "name": "PulseQ",
+        "type": "BOOL",
+        "direction": "output"
+      },
+      {
+        "name": "SetWins",
+        "type": "BOOL",
+        "direction": "output"
+      },
+      {
+        "name": "ResetWins",
+        "type": "BOOL",
+        "direction": "output"
+      },
+      {
+        "name": "BothOk",
+        "type": "BOOL",
+        "direction": "output"
+      },
+      {
+        "name": "CountReached",
+        "type": "BOOL",
+        "direction": "output"
+      },
+      {
+        "name": "DownZero",
+        "type": "BOOL",
+        "direction": "output"
+      },
+      {
+        "name": "UpValue",
+        "type": "INT",
+        "direction": "output"
+      },
+      {
+        "name": "DownValue",
+        "type": "INT",
+        "direction": "output"
+      },
+      {
+        "name": "Level",
+        "type": "INT",
+        "direction": "output"
+      },
+      {
+        "name": "TotalScans",
+        "type": "DINT",
+        "direction": "output"
+      },
+      {
+        "name": "RealValue",
+        "type": "REAL",
+        "direction": "output"
+      }
+    ],
+    "blocks": [
+      {
+        "type": "R_TRIG",
+        "name": "RiseA"
+      },
+      {
+        "type": "F_TRIG",
+        "name": "FallA"
+      },
+      {
+        "type": "TON",
+        "name": "DelayA"
+      },
+      {
+        "type": "TOF",
+        "name": "DelayB"
+      },
+      {
+        "type": "TP",
+        "name": "OneShot"
+      },
+      {
+        "type": "SR",
+        "name": "MemA"
+      },
+      {
+        "type": "RS",
+        "name": "MemB"
+      },
+      {
+        "type": "CTU",
+        "name": "UpA"
+      },
+      {
+        "type": "CTD",
+        "name": "DownA"
+      },
+      {
+        "type": "DualCheck",
+        "name": "BothA"
+      }
+    ],
+    "body": "RiseA(CLK := PulseIn);\nFallA(CLK := PulseIn);\nDelayA(IN := PulseIn, PT := T#300ms);\nDelayB(IN := PulseIn, PT := T#300ms);\nOneShot(IN := PulseIn, PT := T#300ms);\nMemA(S1 := PulseIn, R := ResetIn);\nMemB(S := PulseIn, R1 := ResetIn);\nUpA(CU := PulseIn, R := ResetIn, PV := 2);\nDownA(CD := PulseIn, LD := ResetIn, PV := 2);\nBothA(LeftOk := DelayA.Q, RightOk := MemB.Q1);\nRising := RiseA.Q;\nFalling := FallA.Q;\nOnQ := DelayA.Q;\nOffQ := DelayB.Q;\nPulseQ := OneShot.Q;\nSetWins := MemA.Q1;\nResetWins := MemB.Q1;\nBothOk := BothA.Agreed;\nCountReached := UpA.Q;\nDownZero := DownA.Q;\nUpValue := UpA.CV;\nDownValue := DownA.CV;\nTotalScans := TotalScans + 1;\nIF BothOk THEN Level := InitValue + UpValue; RealValue := 2.75;\nELSIF PulseIn THEN Level := 1; RealValue := 1.25;\nELSE Level := 0; RealValue := 0.0; END_IF;"
+  },
+  "frames": [
+    {
+      "scan": 30,
+      "inputs": {
+        "ResetIn": true
+      },
+      "expect": {
+        "UpValue": 0,
+        "DownValue": 2,
+        "ResetWins": false,
+        "SetWins": false
+      }
+    },
+    {
+      "scan": 33,
+      "inputs": {
+        "ResetIn": false
+      },
+      "expect": {
+        "OnQ": false,
+        "OffQ": false,
+        "PulseQ": false
+      }
+    },
+    {
+      "scan": 40,
+      "inputs": {
+        "PulseIn": true
+      },
+      "expect": {
+        "Rising": true,
+        "Falling": false,
+        "PulseQ": true,
+        "OnQ": false,
+        "OffQ": true,
+        "UpValue": 1,
+        "DownValue": 1,
+        "Level": 1,
+        "RealValue": 1.25
+      }
+    },
+    {
+      "scan": 41,
+      "inputs": {},
+      "expect": {
+        "Rising": false,
+        "OnQ": false,
+        "PulseQ": true
+      }
+    },
+    {
+      "scan": 46,
+      "inputs": {},
+      "expect": {
+        "PulseQ": false,
+        "OnQ": true,
+        "BothOk": true,
+        "Level": 8,
+        "RealValue": 2.75
+      }
+    },
+    {
+      "scan": 50,
+      "inputs": {
+        "PulseIn": false
+      },
+      "expect": {
+        "Falling": true,
+        "OffQ": true,
+        "OnQ": false,
+        "BothOk": false,
+        "SetWins": true,
+        "ResetWins": true
+      }
+    },
+    {
+      "scan": 51,
+      "inputs": {},
+      "expect": {
+        "Falling": false,
+        "OffQ": true
+      }
+    },
+    {
+      "scan": 56,
+      "inputs": {},
+      "expect": {
+        "OffQ": false,
+        "Level": 0,
+        "RealValue": 0
+      }
+    },
+    {
+      "scan": 60,
+      "inputs": {
+        "PulseIn": true
+      },
+      "expect": {
+        "Rising": true,
+        "CountReached": true,
+        "UpValue": 2,
+        "DownValue": 0,
+        "DownZero": true
+      }
+    },
+    {
+      "scan": 66,
+      "inputs": {},
+      "expect": {
+        "OnQ": true,
+        "Level": 9,
+        "RealValue": 2.75
+      }
+    },
+    {
+      "scan": 70,
+      "inputs": {
+        "ResetIn": true
+      },
+      "expect": {
+        "SetWins": true,
+        "ResetWins": false,
+        "BothOk": false,
+        "CountReached": false,
+        "UpValue": 0,
+        "DownValue": 2
+      }
+    },
+    {
+      "scan": 75,
+      "inputs": {
+        "PulseIn": false
+      },
+      "expect": {
+        "SetWins": false,
+        "ResetWins": false,
+        "Falling": true
+      }
+    },
+    {
+      "scan": 82,
+      "inputs": {
+        "ResetIn": false
+      },
+      "expect": {
+        "Rising": false,
+        "Falling": false,
+        "OnQ": false,
+        "OffQ": false,
+        "PulseQ": false,
+        "Level": 0,
+        "TotalScans": 82
+      }
+    }
+  ]
+}

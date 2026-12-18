@@ -1,0 +1,156 @@
+{
+  "owner": "PulseBench",
+  "edits": [
+    {
+      "name": "Rise",
+      "type": "F_TRIG"
+    },
+    {
+      "name": "Delay",
+      "pt_ms": 1200
+    },
+    {
+      "name": "Memory",
+      "type": "SR"
+    }
+  ],
+  "frames": [
+    {
+      "scan": 26,
+      "inputs": {
+        "ResetCmd": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 30,
+      "inputs": {
+        "ResetCmd": false
+      },
+      "expect": {}
+    },
+    {
+      "scan": 33,
+      "inputs": {},
+      "expect": {
+        "Latched": false,
+        "Delayed": false
+      }
+    },
+    {
+      "scan": 36,
+      "inputs": {
+        "StartCmd": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 40,
+      "inputs": {},
+      "expect": {
+        "Latched": false,
+        "Delayed": false
+      }
+    },
+    {
+      "scan": 50,
+      "inputs": {
+        "StartCmd": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 53,
+      "inputs": {},
+      "expect": {
+        "Latched": false,
+        "Delayed": false
+      }
+    },
+    {
+      "scan": 56,
+      "inputs": {
+        "StartCmd": false
+      },
+      "expect": {}
+    },
+    {
+      "scan": 59,
+      "inputs": {},
+      "expect": {
+        "Latched": true,
+        "Delayed": false
+      }
+    },
+    {
+      "scan": 64,
+      "inputs": {},
+      "expect": {
+        "Latched": true,
+        "Delayed": false
+      }
+    },
+    {
+      "scan": 72,
+      "inputs": {},
+      "expect": {
+        "Latched": true,
+        "Delayed": true
+      }
+    },
+    {
+      "scan": 76,
+      "inputs": {
+        "ResetCmd": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 80,
+      "inputs": {},
+      "expect": {
+        "Latched": false,
+        "Delayed": false
+      }
+    },
+    {
+      "scan": 83,
+      "inputs": {
+        "StartCmd": true
+      }
+    },
+    {
+      "scan": 86,
+      "inputs": {
+        "StartCmd": false
+      }
+    },
+    {
+      "scan": 87,
+      "inputs": {
+        "ResetCmd": false
+      }
+    },
+    {
+      "scan": 91,
+      "expect": {
+        "Latched": true,
+        "Delayed": false,
+        "AfterFall": false
+      }
+    },
+    {
+      "scan": 95,
+      "inputs": {
+        "ResetCmd": true
+      }
+    },
+    {
+      "scan": 98,
+      "expect": {
+        "Latched": false,
+        "Delayed": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,139 @@
+{
+  "spec": {
+    "owner": "ПроверкаКаналов",
+    "name": "Контроль",
+    "variables": [
+      {
+        "name": "ВходА",
+        "type": "BOOL",
+        "direction": "input"
+      },
+      {
+        "name": "ВходБ",
+        "type": "BOOL",
+        "direction": "input"
+      },
+      {
+        "name": "Уставка",
+        "type": "REAL",
+        "direction": "input",
+        "initial": 1.5
+      },
+      {
+        "name": "ГотовА",
+        "type": "BOOL",
+        "direction": "output"
+      },
+      {
+        "name": "ГотовБ",
+        "type": "BOOL",
+        "direction": "output"
+      },
+      {
+        "name": "Значение",
+        "type": "REAL",
+        "direction": "output"
+      }
+    ],
+    "definitions": [
+      {
+        "name": "Выдержка",
+        "variables": [
+          {
+            "name": "Сигнал",
+            "type": "BOOL",
+            "direction": "input"
+          },
+          {
+            "name": "Готов",
+            "type": "BOOL",
+            "direction": "output"
+          }
+        ],
+        "blocks": [
+          {
+            "name": "Таймер",
+            "type": "TON"
+          }
+        ],
+        "body": "Таймер(IN := Сигнал, PT := T#500ms);\nГотов := Таймер.Q;"
+      }
+    ],
+    "blocks": [
+      {
+        "type": "Выдержка",
+        "name": "КаналА"
+      },
+      {
+        "type": "Выдержка",
+        "name": "КаналБ"
+      }
+    ],
+    "body": "КаналА(Сигнал := ВходА);\nКаналБ(Сигнал := ВходБ);\nГотовА := КаналА.Готов;\nГотовБ := КаналБ.Готов;\nIF ГотовА OR ГотовБ THEN Значение := Уставка; ELSE Значение := 0.0; END_IF;"
+  },
+  "frames": [
+    {
+      "scan": 30,
+      "inputs": {
+        "ВходА": true
+      },
+      "expect": {
+        "ГотовА": false,
+        "ГотовБ": false,
+        "Значение": 0
+      }
+    },
+    {
+      "scan": 38,
+      "inputs": {},
+      "expect": {
+        "ГотовА": true,
+        "ГотовБ": false,
+        "Значение": 1.5
+      }
+    },
+    {
+      "scan": 40,
+      "inputs": {
+        "ВходБ": true,
+        "Уставка": 2.25
+      },
+      "expect": {
+        "ГотовА": true,
+        "ГотовБ": false,
+        "Значение": 2.25
+      }
+    },
+    {
+      "scan": 48,
+      "inputs": {},
+      "expect": {
+        "ГотовА": true,
+        "ГотовБ": true,
+        "Значение": 2.25
+      }
+    },
+    {
+      "scan": 50,
+      "inputs": {
+        "ВходА": false
+      },
+      "expect": {
+        "ГотовА": false,
+        "ГотовБ": true,
+        "Значение": 2.25
+      }
+    },
+    {
+      "scan": 58,
+      "inputs": {
+        "ВходБ": false
+      },
+      "expect": {
+        "ГотовА": false,
+        "ГотовБ": false,
+        "Значение": 0
+      }
+    }
+  ]
+}

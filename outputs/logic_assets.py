@@ -1,0 +1,352 @@
+"""Project-local aggregate types, templates and exact instance overrides."""
+from typing import Literal
+from pydantic import Field,StrictInt
+from math import prod
+from collections import defaultdict,deque
+from copy import deepcopy
+if __package__:from . import logic_runtime as rt
+else:import logic_runtime as rt
+if __package__:from . import equipment as eq
+else:import equipment as eq
+n=rt.n
+st=n.st
+check=n.check
+ScalarType=str
+class Axis(st.Model):
+    start:StrictInt=Field(ge=0,le=32700)
+    length:StrictInt=Field(ge=1,le=64)
+class Member(st.Model):
+    name:str=Field(min_length=1,max_length=40)
+    type:ScalarType
+class Shape(st.Model):
+    name:str=Field(min_length=1,max_length=40)
+    kind:Literal['STRUCT','ARRAY']
+    fields:list[Member]|None=Field(None,min_length=1,max_length=24)
+    axes:list[Axis]|None=Field(None,min_length=1,max_length=3)
+    element:ScalarType|None=None
+class Parameter(st.Model):
+    name:str=Field(min_length=1,max_length=40)
+    type:str=Field(min_length=1,max_length=40)
+    value:st.Scalar|None=None
+class Override(st.Model):
+    instance:StrictInt=Field(gt=0,lt=2**63)
+    parameter:StrictInt=Field(gt=0,lt=2**63)
+    expected:str=Field(min_length=1,max_length=48)
+    value:st.Scalar
+class Extension(st.Model):
+    id:StrictInt=Field(gt=0,lt=2**63)
+    fields:list[Member]=Field(default_factory=list,max_length=12)
+    length:StrictInt|None=Field(None,ge=2,le=64)
+class Batch(st.Model):
+    equipment:list[eq.Device]=Field(default_factory=list,max_length=16)
+    screen:eq.Panel|None=None
+    extensions:list[Extension]=Field(default_factory=list,max_length=8)
+    shapes:list[Shape]=Field(default_factory=list,max_length=8)
+    name:str|None=Field(None,min_length=1,max_length=40)
+    parameters:list[Parameter]=Field(default_factory=list,max_length=32)
+    owner:str|None=Field(None,min_length=1,max_length=40)
+    instances:list[str]=Field(default_factory=list,max_length=16)
+    changes:list[Override]=Field(default_factory=list,max_length=64)
+
+def unique(names,other=()):
+    used={v.casefold() for v in other}
+    for x in names:
+        check(st.identifier(x).casefold() not in used,'duplicate or reserved name')
+        used.add(x.casefold())
+
+def validate_shape(s):
+    if s.kind=='STRUCT':
+        check(s.fields and not s.element and not s.axes,'STRUCT requires fields only')
+        unique([f.name for f in s.fields],[s.name])
+    else:
+        check(s.element and s.axes and not s.fields and prod(x.length for x in s.axes)<=64,'ARRAY needs element, 1..3 axes, maximum 64 cells')
+
+def scalar(t,s):
+    if t=='BOOL':
+        check(s in ('True','False'),'Boolean readback')
+        return s=='True'
+    if t in ('INT','DINT'):return st.number(t,int(s))
+    if t=='REAL':return st.number(t,float(s.replace(',','.')))
+    check(False,'expected a supported scalar')
+
+def prepare(data,b):
+    check(not data['truncated'],'too many instances for complete readback')
+    check(b.name or b.shapes or b.changes or b.instances or b.extensions or b.equipment,'empty batch')
+    unique([s.name for s in b.shapes],data['reserved'])
+    for s in b.shapes:validate_shape(s)
+    raw=b.model_dump()
+    eq.devices(raw,data)
+    raw['shapes']=eq.evaluate(deepcopy(data['types']),raw['shapes'],raw['extensions'])
+    selected=data['template']
+    if b.name:
+        check(not selected and b.parameters,'new template requires template_id=0 and parameters')
+        unique([b.name],[x['name'] for x in data['catalog']])
+        unique([p.name for p in b.parameters],[b.name])
+        types={s.name for s in b.shapes}|{t['name'] for t in data['types']}
+        for p,q in zip(b.parameters,raw['parameters']):
+            if p.type in ('BOOL','INT','DINT','REAL'):
+                q['value']=str(st.number(p.type,p.value))
+            else:check(p.type in types and p.value is None,'use a project aggregate without scalar initial value')
+    else:check(not b.parameters,'parameters require new template')
+    if raw['instances']:
+        check((selected or b.name) and b.owner and len(raw['instances'])+len(data['instances'])<=128,'provide owner and template, maximum 128 visible instances')
+        unique([b.owner,*raw['instances']])
+    else:check(not b.owner,'unused owner')
+    entries={i['id']:i for i in data['instances']}
+    touched=set();impact=[]
+    for patch,q in zip(b.changes,raw['changes']):
+        item=entries.get(patch.instance)
+        check(item and item['local'],'unknown or inherited instance')
+        p=next((v for v in item['parameters'] if v['id']==patch.parameter),None)
+        check(p and p['id'] not in touched and not p['sources'] and p['shape'] is None,'unknown, repeated, linked or non-scalar parameter')
+        touched.add(p['id'])
+        check(p['value']==patch.expected,'stale expected value')
+        v=st.number(p['type'],patch.value)
+        check(v!=scalar(p['type'],patch.expected),'unchanged override')
+        q['value']=str(v)
+        impact.append(dict(instance=item['id'],parameter=p['id'],name=p['name'],before=p['value'],after=q['value'],direct_consumers=p['consumers']))
+    return raw,impact
+
+def plain(d):return {k:v for k,v in d.items() if k!='id'}
+def verify(before,raw,answer,after):
+    check(not after['truncated'],'truncated verification')
+    newtypes=answer['types'];created=answer['created']
+    check(len(newtypes)==len(set(newtypes))==len(raw['shapes']) and len(created)==len(set(created))==len(raw['instances']),'new identities')
+    expected_types=deepcopy(before['types'])
+    eq.evaluate(expected_types,raw['shapes'],raw['extensions'])
+    for t in expected_types:
+        if t['kind']!='STRUCT':continue
+        got=next((v for v in after['types'] if v['id']==t['id']),None)
+        check(got and len(got['fields'])==len(t['fields']),'missing extended type')
+        for field,v in zip(t['fields'],got['fields']):
+            if 'id' not in field:field['id']=v['id']
+    check([v for v in after['types'] if v['id'] not in newtypes]==expected_types,'prior type layout or ID changed')
+    check(sorted(after['reserved'])==sorted(before['reserved']+[x['name'] for x in raw['shapes']]),'type list')
+    for k,s in zip(newtypes,raw['shapes']):
+        got=next((v for v in after['types'] if v['id']==k),None)
+        check(got,'missing new type')
+        value=plain(got)
+        for key in ['fields','axes']:
+            if value[key]:value[key]=[plain(x) for x in value[key]]
+        check(value==s,'type layout changed')
+    id=answer['template']
+    existing=deepcopy(before['catalog'])
+    if raw['name']:
+        check(id and all(x['id']!=id for x in existing),'template ID reused')
+        meta=next((x for x in after['catalog'] if x['id']==id),None)
+        check(meta and meta['name']==raw['name'] and meta['fields']==len(raw['parameters']) and meta['uses']==len(created),'template metadata')
+        existing.append(meta)
+    else:
+        check(id==(before['template'] or {}).get('id',0) and before['template']==after['template'],'template changed')
+        for t in existing:
+            if t['id']==id:t['uses']+=len(created)
+    check(sorted(existing,key=lambda t:t['id'])==after['catalog'],'unexpected reference counts')
+    old=deepcopy(before['instances'])
+    changed={v['parameter']:v for v in raw['changes']}
+    current={i['id']:i for i in after['instances']}
+    for i in old:
+        check(i['id'] in current,'missing instance')
+        seen={p['id']:p for p in current[i['id']]['parameters']}
+        for p in i['parameters']:
+            change=changed.get(p['id'])
+            if change:
+                check(p['id'] in seen and scalar(p['type'],change['value'])==scalar(p['type'],seen[p['id']]['value']),'wrong persisted value')
+                p['value']=seen[p['id']]['value']
+        check(i==current[i['id']],'unexpected instance or link change')
+    check(len(current)==len(old)+len(created) and not set(created)&{i['id'] for i in old},'instance set changed')
+    if id:
+        template=after['template']
+        check(template and template['id']==id,'template mismatch')
+        if raw['name']:
+            keys={v['name']:v['id'] for v in after['types']}
+            params={p['name']:p for p in template['parameters']}
+            for p in raw['parameters']:
+                a=params.get(p['name'])
+                check(a and not a['sources'],'missing attribute')
+                if p['value'] is None:check(a['shape']==keys[p['type']],'lost type binding')
+                else:check(a['type']==p['type'] and scalar(p['type'],a['value'])==scalar(p['type'],p['value']),'default value')
+        def interface(i):return sorted((p['name'],p['type'],p['shape'],p['value']) for p in i['parameters'])
+        for j,(k,name) in enumerate(zip(created,raw['instances'])):
+            row=current.get(k)
+            expected=deepcopy(template)
+            if raw.get('presets'):
+                for preset in raw['presets'][j]:
+                    p=next(p for p in expected['parameters'] if p['name']==preset['name'])
+                    check(row,'missing instance')
+                    v=next((p2['value'] for p2 in row['parameters'] if p2['name']==p['name']),None)
+                    check(v is not None and scalar(p['type'],v)==scalar(p['type'],preset['value']),'wrong preset')
+                    p['value']=v
+            check(row and row['local'] and row['name']==name and row.get('owner')==raw['owner'] and interface(row)==interface(expected),'wrong instance')
+    return dict(preserved_instances=len(old),verified_changes=len(changed),**answer)
+
+def dependencies(d,seeds,depth):
+    forward=defaultdict(set);back=defaultdict(set)
+    for e in d['edges']:
+        forward[e['source']].add(e['target']);back[e['target']].add(e['source'])
+    def walk(graph):
+        paths={x:[x] for x in seeds};q=deque(seeds)
+        while q:
+            u=q.popleft()
+            for v in sorted(graph[u]):
+                if v not in paths and len(paths[u])<=depth:
+                    paths[v]=paths[u]+[v];q.append(v)
+        return [dict(id=k,path=v) for k,v in paths.items() if k not in seeds]
+    return dict(d,requires=walk(forward),affected=walk(back),depth=depth,
+                scope='Bounded editor links and interface members. No script or text search. External nodes are leaves.')
+
+def execute(mode,revision,template=0,batch=None,plan=None,seeds=None,depth=2,probe=None):
+    check(0<=template<2**63,'template ID')
+    if mode=='deps':check(seeds and len(set(seeds))==len(seeds)<=32 and all(0<x<2**63 for x in seeds) and 1<=depth<=6,'1..32 seed IDs and depth 1..6')
+    if mode in ('test','panel_test'):check(n.os.environ.get('MS4D_TRUSTED_TEST_HOST')=='1','Runtime disabled')
+    try:
+        with n.store.editor_lock():
+            h=n.head()
+            check(h['revision']==revision,'stale revision')
+            with n.scratch(n.directory(revision),h['files']) as job:
+                def invoke(**kw):return n.store.invoke(job,'native',dict(job=job,assets=kw))
+                if mode=='deps':return dict(revision=revision,**dependencies(invoke(seeds=seeds,depth=depth),seeds,depth))
+                before=invoke(template=template)
+                if mode in ('panel_read','panel_test'):
+                    layout,rows=eq.project_panel(before,probe)
+                    actual=invoke(panel=layout)
+                    eq.verify_panel(actual,layout,rows)
+                    result=dict(revision=revision,verified=True,panel=actual)
+                    if mode=='panel_read':return dict(result,svg=eq.svg(layout,rows),source='editor initial values, generated preview')
+                    req,judge=eq.fixture(rows,probe)
+                    return dict(result,runtime=rt.run(req,judge,52,'Reconstructed read-only panel, initial values and source pins in Examples'))
+                if mode=='read':return dict(revision=revision,**before)
+                if mode=='test':return dict(revision=revision,runtime=test(before,probe))
+                raw,impact=prepare(before,batch)
+                seeds=[x['id'] for x in raw['extensions']]
+                def links():
+                    g=invoke(seeds=seeds,depth=6)
+                    check(not g['limited'],'too many references for complete comparison')
+                    return g
+                prior=links() if seeds else None
+                digest=st.digest([n.store.VERSION,revision,h['files'],before,raw,prior])
+                if mode=='plan':
+                    return dict(revision=revision,saved=False,plan_id=digest,template=template,batch=raw,impact=impact,dependencies=dependencies(prior,seeds,6) if prior else None)
+                check(mode=='apply' and digest==plan,'plan mismatch')
+                answer=invoke(template=template,batch=raw)
+                after=invoke(template=answer['template'])
+                audit=verify(before,raw,answer,after)
+                if prior:
+                    fresh=links()
+                    check(all(v in fresh['edges'] for v in prior['edges']),'lost existing type or signal links')
+                    audit['preserved_edges']=len(prior['edges'])
+                panel=None
+                if raw.get('panel'):
+                    panel=invoke(panel=raw['panel'])
+                    eq.verify_panel(panel,raw['panel'],after['instances'])
+                n.publish(job,h['rows'],revision)
+                return dict(revision=job,parent=revision,plan_id=digest,saved=True,reopened=True,audit=audit,panel=panel,**after)
+    except (ValueError,TypeError,KeyError) as exc:raise n.ToolError('Library validation: '+str(exc).splitlines()[0][:180]) from exc
+
+class Replay(st.Model):
+    struct_id:StrictInt=Field(gt=0)
+    array_id:StrictInt=Field(gt=0)
+    field:str=Field(min_length=1,max_length=80)
+    parameter:str=Field(min_length=1,max_length=80)
+    instance_ids:list[StrictInt]=Field(min_length=1,max_length=8)
+
+def recipe(before,probe):
+    from itertools import product
+    check(before['template'] and not before['truncated'] and len(set(probe.instance_ids))==len(probe.instance_ids),'select one complete template and distinct instances')
+    def shape(key,kind):
+        item=next((t for t in before['types'] if t['id']==key and t['kind']==kind),None)
+        check(item,'select a local '+kind)
+        return item
+    record=shape(probe.struct_id,'STRUCT')
+    array=shape(probe.array_id,'ARRAY')
+    lookup={t['name']:t for t in before['types']}
+    path=probe.field.split('.')
+    check(1<=len(path)<=5 and all(path),'expected nested field path')
+    components=[]
+    target=record
+    for key in path:
+        check(target and target['kind']=='STRUCT','not a STRUCT')
+        selected=next((i for i,f in enumerate(target['fields']) if f['name']==key),None)
+        check(selected is not None,'field not found')
+        components.append('Field'+str(selected))
+        kind=target['fields'][selected]['type']
+        target=lookup.get(kind)
+    f='.'.join(components)
+    check(kind in eq.BASIC and array['element'] in (kind,record['name']),'field and array type mismatch')
+    suffix='.'+f if array['element']==record['name'] else ''
+    def parameter(x):
+        p=next((p for p in x['parameters'] if p['name']==probe.parameter),None)
+        check(p and not p['sources'] and p['value'] is not None and p['type']==kind,'unlinked scalar of matching type required')
+        return str(scalar(p['type'],p['value']))
+    default=parameter(before['template'])
+    defs=[];aliases={};visiting=set()
+    def declare(t):
+        name=t['name']
+        if name in aliases:return aliases[name]
+        check(name not in visiting and len(visiting)<6 and t['kind']=='STRUCT','invalid nested structure')
+        visiting.add(name)
+        members=[]
+        for j,x in enumerate(t['fields']):
+            typ=x['type']
+            check(typ in eq.BASIC or typ in lookup,'unsupported field')
+            members.append(Member(name='Field'+str(j),type=typ if typ in eq.BASIC else declare(lookup[typ])))
+        visiting.remove(name)
+        alias='BenchRecord' if t is record else 'Nested'+str(len(defs))
+        aliases[name]=alias
+        defs.append(Shape(name=alias,kind='STRUCT',fields=members))
+        return alias
+    root_type=declare(record)
+    defs.append(Shape(name='BenchBuffer',kind='ARRAY',element=root_type if suffix else kind,axes=[Axis(**plain(a)) for a in array['axes']]))
+    for s in defs:validate_shape(s)
+    eq.evaluate([], [s.model_dump() for s in defs],[])
+    axes=defs[-1].axes
+    cells=list(product(*(range(a.start,a.start+a.length) for a in axes)))
+    check(len(probe.instance_ids)<=len(cells),'not enough distinct array cells')
+    if len(cells)>1:cells.insert(1,cells.pop())
+    attrs=[dict(name='ScanNo',type='INT',value='0')]
+    pins=[dict(name='ScanNo',type='INT',direction='output',initial='0')]
+    code=['ScanNo := ScanNo + 1;']
+    feeds=[];samples=[];mapping=[]
+    initial='False' if kind=='BOOL' else '0'
+    for i,k in enumerate(probe.instance_ids):
+        obj=next((v for v in before['instances'] if v['id']==k),None)
+        check(obj and obj['local'],'unknown local instance')
+        value=parameter(obj)
+        key='Slot'+str(i)
+        src='InputVal'+str(i)
+        samples.append(dict(name=key,type=kind,value=value))
+        pins.append(dict(name=src,direction='input',type=kind,initial=initial))
+        feeds.append(dict(input=src,instance=key,output='Setting'))
+        cell=','.join(map(str,cells[i]))
+        code.extend([f'RecordData.{f} := {src};',f'BufferData[{cell}]{suffix} := RecordData.{f};'])
+        for prefix,expr in [('RecordOut','RecordData.'+f),('ArrayOut',f'BufferData[{cell}]{suffix}')]:
+            tag=prefix+str(i)
+            attrs.append(dict(name=tag,type=kind,value=initial))
+            pins.append(dict(name=tag,type=kind,direction='output',initial=initial))
+            mapping.append(dict(signal=tag,instance=k,indices=list(cells[i]),expected=scalar(kind,value)))
+            # Read array cells after all writes so aliasing is observable.
+            if prefix=='RecordOut':code.append(tag+' := '+expr+';')
+    for i in range(len(samples)):
+        code.append('ArrayOut'+str(i)+' := BufferData['+','.join(map(str,cells[i]))+']'+suffix+';')
+    for name,t in [('RecordData',defs[-2]),('BufferData',defs[-1])]:
+        pins.append(dict(name=name,direction='local',initial=None,type=t.name))
+    unit=dict(name='TypeProbe',variables=pins,blocks=[],definitions=[],body='\n'.join(code),feeds=feeds)
+    steps=[dict(op='isolate_example'),dict(op='object',name='DataBench',parent=[],parameters=attrs),
+           dict(op='shapes',shapes=[s.model_dump() for s in defs]),
+           dict(op='sample_objects',samples=samples,parameters=[dict(name='Setting',type=kind,value=default)]),
+           dict(op='structured',parent=['DataBench'],unit=unit)]
+    def judge(rows):
+        scans={r['ScanNo']:r for r in rows if type(r.get('ScanNo')) is int}
+        checks=[]
+        for scan in (30,40,50):
+            for x in mapping:
+                v=scans.get(scan,{}).get(x['signal'])
+                ok=type(v) is type(x['expected']) and v==x['expected']
+                if kind=='REAL' and type(v) in (float,int):ok=st.math.isclose(x['expected'],v,rel_tol=1e-6,abs_tol=1e-7)
+                checks.append(dict(x,scan=scan,actual=v,passed=ok))
+        return dict(passed=all(c['passed'] for c in checks),passed_count=sum(c['passed'] for c in checks),checks=checks,
+                    storage=kind,selected_field=probe.field,instance_count=len(samples))
+    return dict(steps=steps),judge
+
+def test(data,probe):
+    req,judge=recipe(data,probe)
+    return rt.run(req,judge,52,'Projected library parameter, instance values and native STRUCT/ARRAY layouts under synthetic names in Examples')

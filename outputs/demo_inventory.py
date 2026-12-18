@@ -57,6 +57,22 @@ def inventory(q,*,diagnostic=False):
         return seen
     load([MAIN])
     project=traverse([OBJECTS],CONTAINERS|{k for k,v in KIND.items() if v!='parameter'})
+    # Include ST pins of additions in the Examples allocation range.
+    st='MasterSCADA.Program.'
+    sim_programs=set()
+    sim_pins=set()
+    for obj in list(project):
+        if nodes[obj]!='MasterSCADA.Object' or obj<140000:continue
+        for res in children(obj):
+            if nodes[res]!='MasterSCADA.Resources':continue
+            for group in children(res):
+                if nodes[group]!=st+'Programs':continue
+                more=traverse([group],{st+'Programs',st+'ProgramST',st+'ProgramFBD',st+'ProgramLD',st+'POUParametersNode'})
+                for pr in children(group):
+                    if nodes[pr] in (st+'ProgramST',st+'ProgramFBD',st+'ProgramLD') and pr>=140000:
+                        sim_programs.add(pr)
+                        sim_pins.update(j for box in children(pr) if nodes[box]==st+'POUParametersNode'
+                                        for j in children(box) if name(j) and nodes[j]==st+'Param')
     refs={i:first(i,'Reference') for i in project if nodes[i] in ('MasterSCADA.ObjectInstance',V+'ViewUsage')}
     templates=traverse({r for i,r in refs.items() if r and nodes[i]=='MasterSCADA.ObjectInstance'},
                        {'MasterSCADA.Object','GroupItem'})
@@ -71,10 +87,13 @@ def inventory(q,*,diagnostic=False):
     signals=defaultdict(list)
     visited=set()
     def walk(i,parent,path,template=None):
+        if i not in nodes:return
         if i in visited:
             raise ToolError('Ambiguous ownership or cycle')
         visited.add(i)
         kind=KIND.get(nodes[i])
+        if i in sim_programs:kind='object'
+        if i in sim_pins:kind='parameter'
         n=name(i)
         p=attrs[i]
         if kind:
@@ -113,7 +132,7 @@ def inventory(q,*,diagnostic=False):
         elif nodes[i]==V+'Connection':
             connections.add(i)
             if diagnostic:hmi['owners'][i]=parent
-        elif nodes[i] not in CONTAINERS:
+        elif nodes[i] not in CONTAINERS and nodes[i] not in (st+'Programs',st+'POUParametersNode'):
             return
         for conn in links[i]['Scheme.InLink']:
             signals[conn].append(i)

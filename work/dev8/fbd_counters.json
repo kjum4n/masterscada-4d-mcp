@@ -1,0 +1,298 @@
+{
+  "spec": {
+    "language": "FBD",
+    "owner": "CountBench",
+    "name": "CounterLogic",
+    "inputs": [
+      "Pulse",
+      "Back",
+      "ClearCmd",
+      "LoadCmd"
+    ],
+    "outputs": [
+      "UpDone",
+      "UpCount",
+      "DownZero",
+      "DownCount",
+      "HighLimit",
+      "LowLimit",
+      "Balance"
+    ],
+    "blocks": [
+      {
+        "name": "UpA",
+        "type": "CTU",
+        "x": 100,
+        "y": 80,
+        "pv": 2
+      },
+      {
+        "name": "DownA",
+        "type": "CTD",
+        "x": 100,
+        "y": 340,
+        "pv": 2
+      },
+      {
+        "name": "BothA",
+        "type": "CTUD",
+        "x": 420,
+        "y": 550,
+        "pv": 2
+      }
+    ],
+    "wires": [
+      {
+        "source": "Pulse",
+        "target": "UpA.CU"
+      },
+      {
+        "source": "ClearCmd",
+        "target": "UpA.R"
+      },
+      {
+        "source": "UpA.Q",
+        "target": "UpDone"
+      },
+      {
+        "source": "UpA.CV",
+        "target": "UpCount"
+      },
+      {
+        "source": "Back",
+        "target": "DownA.CD"
+      },
+      {
+        "source": "LoadCmd",
+        "target": "DownA.LD"
+      },
+      {
+        "source": "DownA.Q",
+        "target": "DownZero"
+      },
+      {
+        "source": "DownA.CV",
+        "target": "DownCount"
+      },
+      {
+        "source": "Pulse",
+        "target": "BothA.CU"
+      },
+      {
+        "source": "Back",
+        "target": "BothA.CD"
+      },
+      {
+        "source": "ClearCmd",
+        "target": "BothA.R"
+      },
+      {
+        "source": "LoadCmd",
+        "target": "BothA.LD"
+      },
+      {
+        "source": "BothA.QU",
+        "target": "HighLimit"
+      },
+      {
+        "source": "BothA.QD",
+        "target": "LowLimit"
+      },
+      {
+        "source": "BothA.CV",
+        "target": "Balance"
+      }
+    ]
+  },
+  "frames": [
+    {
+      "scan": 26,
+      "inputs": {
+        "LoadCmd": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 29,
+      "inputs": {
+        "LoadCmd": false
+      },
+      "expect": {
+        "UpCount": 0,
+        "DownCount": 2,
+        "Balance": 2,
+        "UpDone": false,
+        "DownZero": false,
+        "HighLimit": true,
+        "LowLimit": false
+      }
+    },
+    {
+      "scan": 31,
+      "inputs": {
+        "ClearCmd": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 34,
+      "inputs": {
+        "ClearCmd": false
+      },
+      "expect": {
+        "UpCount": 0,
+        "DownCount": 2,
+        "Balance": 0,
+        "UpDone": false,
+        "DownZero": false,
+        "HighLimit": false,
+        "LowLimit": true
+      }
+    },
+    {
+      "scan": 36,
+      "inputs": {
+        "Pulse": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 39,
+      "inputs": {},
+      "expect": {
+        "UpCount": 1,
+        "DownCount": 2,
+        "Balance": 1,
+        "UpDone": false,
+        "DownZero": false,
+        "HighLimit": false,
+        "LowLimit": false
+      }
+    },
+    {
+      "scan": 42,
+      "inputs": {
+        "Pulse": false
+      },
+      "expect": {
+        "UpCount": 1,
+        "DownCount": 2,
+        "Balance": 1,
+        "UpDone": false,
+        "DownZero": false,
+        "HighLimit": false,
+        "LowLimit": false
+      }
+    },
+    {
+      "scan": 45,
+      "inputs": {
+        "Pulse": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 48,
+      "inputs": {},
+      "expect": {
+        "UpCount": 2,
+        "DownCount": 2,
+        "Balance": 2,
+        "UpDone": true,
+        "DownZero": false,
+        "HighLimit": true,
+        "LowLimit": false
+      }
+    },
+    {
+      "scan": 51,
+      "inputs": {
+        "Pulse": false,
+        "Back": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 54,
+      "inputs": {},
+      "expect": {
+        "UpCount": 2,
+        "DownCount": 1,
+        "Balance": 1,
+        "UpDone": true,
+        "DownZero": false,
+        "HighLimit": false,
+        "LowLimit": false
+      }
+    },
+    {
+      "scan": 57,
+      "inputs": {
+        "Back": false
+      },
+      "expect": {}
+    },
+    {
+      "scan": 60,
+      "inputs": {
+        "Back": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 63,
+      "inputs": {},
+      "expect": {
+        "UpCount": 2,
+        "DownCount": 0,
+        "Balance": 0,
+        "UpDone": true,
+        "DownZero": true,
+        "HighLimit": false,
+        "LowLimit": true
+      }
+    },
+    {
+      "scan": 66,
+      "inputs": {
+        "Back": false,
+        "ClearCmd": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 69,
+      "inputs": {},
+      "expect": {
+        "UpCount": 0,
+        "DownCount": 0,
+        "Balance": 0,
+        "UpDone": false,
+        "DownZero": true,
+        "HighLimit": false,
+        "LowLimit": true
+      }
+    },
+    {
+      "scan": 72,
+      "inputs": {
+        "ClearCmd": false,
+        "LoadCmd": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 76,
+      "inputs": {},
+      "expect": {
+        "UpCount": 0,
+        "DownCount": 2,
+        "Balance": 2,
+        "UpDone": false,
+        "DownZero": false,
+        "HighLimit": true,
+        "LowLimit": false
+      }
+    }
+  ]
+}

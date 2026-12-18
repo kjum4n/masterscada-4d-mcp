@@ -1,0 +1,301 @@
+{
+  "spec": {
+    "owner": "PulseBench",
+    "name": "PulseNetwork",
+    "language": "FBD",
+    "inputs": [
+      "StartCmd",
+      "ResetCmd"
+    ],
+    "outputs": [
+      "Latched",
+      "Delayed",
+      "HoldOff",
+      "PulseOut",
+      "AfterFall",
+      "SetPriority"
+    ],
+    "blocks": [
+      {
+        "name": "Rise",
+        "type": "R_TRIG",
+        "x": 180,
+        "y": 100
+      },
+      {
+        "name": "Memory",
+        "type": "RS",
+        "x": 470,
+        "y": 100
+      },
+      {
+        "name": "Delay",
+        "type": "TON",
+        "x": 760,
+        "y": 100,
+        "pt_ms": 500
+      },
+      {
+        "name": "Release",
+        "type": "TOF",
+        "x": 470,
+        "y": 400,
+        "pt_ms": 500
+      },
+      {
+        "name": "Shot",
+        "type": "TP",
+        "x": 180,
+        "y": 400,
+        "pt_ms": 500
+      },
+      {
+        "name": "Fall",
+        "type": "F_TRIG",
+        "x": 180,
+        "y": 710
+      },
+      {
+        "name": "LastFall",
+        "type": "RS",
+        "x": 470,
+        "y": 710
+      },
+      {
+        "name": "SetFirst",
+        "type": "SR",
+        "x": 760,
+        "y": 710
+      }
+    ],
+    "wires": [
+      {
+        "source": "StartCmd",
+        "target": "Rise.CLK"
+      },
+      {
+        "source": "Rise.Q",
+        "target": "Memory.S"
+      },
+      {
+        "source": "ResetCmd",
+        "target": "Memory.R1"
+      },
+      {
+        "source": "Memory.Q1",
+        "target": "Latched"
+      },
+      {
+        "source": "Memory.Q1",
+        "target": "Delay.IN"
+      },
+      {
+        "source": "Delay.Q",
+        "target": "Delayed"
+      },
+      {
+        "source": "StartCmd",
+        "target": "Release.IN"
+      },
+      {
+        "source": "Release.Q",
+        "target": "HoldOff"
+      },
+      {
+        "source": "StartCmd",
+        "target": "Shot.IN"
+      },
+      {
+        "source": "Shot.Q",
+        "target": "PulseOut"
+      },
+      {
+        "source": "StartCmd",
+        "target": "Fall.CLK"
+      },
+      {
+        "source": "Fall.Q",
+        "target": "LastFall.S"
+      },
+      {
+        "source": "ResetCmd",
+        "target": "LastFall.R1"
+      },
+      {
+        "source": "LastFall.Q1",
+        "target": "AfterFall"
+      },
+      {
+        "source": "StartCmd",
+        "target": "SetFirst.S1"
+      },
+      {
+        "source": "ResetCmd",
+        "target": "SetFirst.R"
+      },
+      {
+        "source": "SetFirst.Q1",
+        "target": "SetPriority"
+      }
+    ]
+  },
+  "frames": [
+    {
+      "scan": 26,
+      "inputs": {
+        "ResetCmd": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 29,
+      "inputs": {
+        "ResetCmd": false
+      },
+      "expect": {}
+    },
+    {
+      "scan": 32,
+      "inputs": {},
+      "expect": {
+        "Latched": false,
+        "Delayed": false,
+        "HoldOff": false,
+        "PulseOut": false,
+        "AfterFall": false,
+        "SetPriority": false
+      }
+    },
+    {
+      "scan": 35,
+      "inputs": {
+        "StartCmd": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 37,
+      "inputs": {},
+      "expect": {
+        "Latched": true,
+        "Delayed": false,
+        "HoldOff": true,
+        "PulseOut": true,
+        "AfterFall": false,
+        "SetPriority": true
+      }
+    },
+    {
+      "scan": 43,
+      "inputs": {},
+      "expect": {
+        "Latched": true,
+        "Delayed": true,
+        "HoldOff": true,
+        "PulseOut": false,
+        "AfterFall": false,
+        "SetPriority": true
+      }
+    },
+    {
+      "scan": 45,
+      "inputs": {
+        "StartCmd": false
+      },
+      "expect": {}
+    },
+    {
+      "scan": 47,
+      "inputs": {},
+      "expect": {
+        "Latched": true,
+        "Delayed": true,
+        "HoldOff": true,
+        "PulseOut": false,
+        "AfterFall": true,
+        "SetPriority": true
+      }
+    },
+    {
+      "scan": 53,
+      "inputs": {},
+      "expect": {
+        "Latched": true,
+        "Delayed": true,
+        "HoldOff": false,
+        "PulseOut": false,
+        "AfterFall": true,
+        "SetPriority": true
+      }
+    },
+    {
+      "scan": 55,
+      "inputs": {
+        "ResetCmd": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 58,
+      "inputs": {},
+      "expect": {
+        "Latched": false,
+        "Delayed": false,
+        "HoldOff": false,
+        "PulseOut": false,
+        "AfterFall": false,
+        "SetPriority": false
+      }
+    },
+    {
+      "scan": 60,
+      "inputs": {
+        "StartCmd": true
+      },
+      "expect": {}
+    },
+    {
+      "scan": 62,
+      "inputs": {},
+      "expect": {
+        "Latched": false,
+        "Delayed": false,
+        "HoldOff": true,
+        "PulseOut": true,
+        "AfterFall": false,
+        "SetPriority": true
+      }
+    },
+    {
+      "scan": 68,
+      "inputs": {},
+      "expect": {
+        "Latched": false,
+        "Delayed": false,
+        "HoldOff": true,
+        "PulseOut": false,
+        "AfterFall": false,
+        "SetPriority": true
+      }
+    },
+    {
+      "scan": 70,
+      "inputs": {
+        "StartCmd": false
+      },
+      "expect": {}
+    },
+    {
+      "scan": 78,
+      "inputs": {},
+      "expect": {
+        "Latched": false,
+        "Delayed": false,
+        "HoldOff": false,
+        "PulseOut": false,
+        "AfterFall": false,
+        "SetPriority": false
+      }
+    }
+  ]
+}
