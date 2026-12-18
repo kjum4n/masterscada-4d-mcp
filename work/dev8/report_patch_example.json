@@ -1,0 +1,32 @@
+{
+  "schema_id": "0000000000000000000000000000000000000000000000000000000000000000",
+  "captions": {
+    "Label": "Объём за смену"
+  },
+  "archives": [
+    {
+      "source": "History",
+      "start": "2024-02-29T20:00:00",
+      "end": "2024-03-01T04:00:00",
+      "interval": 1
+    }
+  ],
+  "bands": [
+    {
+      "band": "Samples",
+      "filters": [
+        {
+          "column": "Reading",
+          "op": "GreaterThan",
+          "value": 10.5,
+          "parameter": "McpMinimum"
+        },
+        {
+          "column": "Reading",
+          "op": "LessThanOrEqualTo",
+          "value": 20
+        }
+      ]
+    }
+  ]
+}

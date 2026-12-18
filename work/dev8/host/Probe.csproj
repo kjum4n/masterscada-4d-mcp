@@ -1,4 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
-<PropertyGroup><TargetFramework>net8.0-windows</TargetFramework><UseWPF>true</UseWPF><OutputType>Exe</OutputType><AssemblyName>Probe</AssemblyName><PlatformTarget>x64</PlatformTarget></PropertyGroup>
-<ItemGroup><Reference Include="../lab/bin/InSAT*.dll;../lab/bin/MasterSCADA.Controllers.dll;../lab/bin/Controllers.dll;../lab/bin/MasterSCADA.View.dll;../lab/bin/MasterSCADA.View.Model.dll;../lab/bin/MasterSCADA.Scheme.dll;../lab/bin/MasterSCADA.Scripts.Model.dll"><Private>false</Private></Reference></ItemGroup>
+<PropertyGroup><TargetFramework>net8.0-windows</TargetFramework><UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms><OutputType>Exe</OutputType><AssemblyName>Probe</AssemblyName><PlatformTarget>x64</PlatformTarget></PropertyGroup>
+<ItemGroup><Reference Include="../lab/bin/MasterSCADA.Report.dll;../lab/bin/Stimulsoft.Report.dll;../lab/bin/Stimulsoft.Base.dll;../lab/bin/InSAT*.dll;../lab/bin/MasterSCADA.Controllers.dll;../lab/bin/Controllers.dll;../lab/bin/MasterSCADA.View.dll;../lab/bin/MasterSCADA.View.Model.dll;../lab/bin/MasterSCADA.Scheme.dll;../lab/bin/MasterSCADA.Scripts.Model.dll"><Private>false</Private></Reference></ItemGroup>
 </Project>

@@ -85,7 +85,7 @@ def current():
 
 
 @contextmanager
-def editor_lock():
+def editor_lock(attempts=1):
     if not (lab/'current.txt').is_file():
         raise ToolError('Prepare the isolated Examples lab with setup.ps1')
     local(lab,directory=True)
@@ -96,10 +96,15 @@ def editor_lock():
             local(key)
         with key.open('a+b') as fp:
             fp.seek(0)
-            try:
-                msvcrt.locking(fp.fileno(),msvcrt.LK_NBLCK,1)
-            except OSError as exc:
-                raise ToolError('Another demo operation is active, retry later') from exc
+            for attempt in range(max(1,attempts)):
+                try:
+                    msvcrt.locking(fp.fileno(),msvcrt.LK_NBLCK,1)
+                    break
+                except OSError as exc:
+                    if attempt+1>=attempts:
+                        raise ToolError('Another demo operation is active, retry later') from exc
+                    from time import sleep
+                    sleep(.1)
             try:
                 yield
             finally:
@@ -319,7 +324,7 @@ def rollback(expected,dry_run,expected_restore_sha256=None):
 
 
 def invoke(job,mode,request):
-    if mode not in ('apply','verify','compile','native') or not re.fullmatch('[0-9a-f]{32}',job):
+    if mode not in ('apply','verify','compile','native','report_sample','period_export','period_sums','check_filters') or not re.fullmatch('[0-9a-f]{32}',job):
         raise ToolError('Invalid local operation')
     binary=local(lab/'bin',directory=True)
     local(binary/'Probe.dll')

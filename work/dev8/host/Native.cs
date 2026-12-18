@@ -21,7 +21,7 @@ using MasterSCADA.Scheme.Services.ValueType;
 
 using MasterSCADA.Scheme.Services;
 using MasterSCADA.Scheme.Types;
-record NativeReq(string job,long id,long target,string value,string expected,long[] programs=null,Alter[] operations=null,LogicQuery logic=null,AssetReq assets=null);
+record NativeReq(string job,long id,long target,string value,string expected,long[] programs=null,Alter[] operations=null,LogicQuery logic=null,AssetReq assets=null,PeriodRequest period=null,MatrixRequest matrix=null,ExistingRequest existing=null);
 partial class Probe {
     static object Native(string bin,string lab){
         var r=JsonSerializer.Deserialize<NativeReq>(Console.In.ReadToEnd());
@@ -34,6 +34,21 @@ partial class Probe {
         var service=store.StoreService;
         using var project=service.OpenProject();
         Guard(project.Name==name && !service.OpenedAsReadOnly,"project state");
+        if(r.existing!=null){
+            var (result,edited)=ExistingReport(project.RootItem,r.existing);
+            if(edited)service.SaveProject();
+            return result;
+        }
+        if(r.matrix!=null){
+            var (result,created)=MatrixRoot(project.RootItem,r.matrix);
+            if(created)service.SaveProject();
+            return new {created,result};
+        }
+        if(r.period!=null){
+            var (result,changed)=PeriodRoot(project.RootItem,r.period);
+            if(changed)service.SaveProject();
+            return result;
+        }
         if(r.assets!=null){
             var a=r.assets;
             if(a.seeds!=null)return AssetDependencies(project.RootItem,a);

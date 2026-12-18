@@ -1,0 +1,63 @@
+{
+  "archive": "stand",
+  "form": {
+    "table": {
+      "name": "Протокол_стенда",
+      "title": "Расход по узлам за смену",
+      "measures": [
+        {
+          "label": "Объём",
+          "unit": "м³",
+          "op": "flow",
+          "per": "hour",
+          "method": "linear",
+          "max_gap_seconds": 1
+        },
+        {
+          "label": "Масса",
+          "unit": "т",
+          "op": "flow",
+          "per": "hour",
+          "method": "step",
+          "max_gap_seconds": 1
+        }
+      ],
+      "rows": [
+        {
+          "group": "Линия I",
+          "name": "Узел 1",
+          "ids": [
+            1,
+            2
+          ]
+        },
+        {
+          "group": "Линия I",
+          "name": "Узел 2",
+          "ids": [
+            3,
+            4
+          ]
+        },
+        {
+          "group": "Линия II",
+          "name": "Узел 3",
+          "ids": [
+            5,
+            6
+          ]
+        }
+      ]
+    },
+    "period": {
+      "date": "2024-02-29",
+      "kind": "shift",
+      "start": "20:00",
+      "hours": 8,
+      "offset_minutes": 600
+    }
+  },
+  "delay_minutes": 5,
+  "allow_partial": false,
+  "format": "both"
+}

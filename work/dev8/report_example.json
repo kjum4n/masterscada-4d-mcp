@@ -1,0 +1,44 @@
+{
+  "parent": [
+    "BoilerTest"
+  ],
+  "name": "Показания",
+  "sheet": {
+    "title": "Ведомость показаний",
+    "subtitle": "Котельная · локальный стенд",
+    "rows": [
+      {
+        "label": "Давление в коллекторе",
+        "unit": "МПа",
+        "source": [
+          "BoilerTest",
+          "Pressure"
+        ],
+        "decimals": 2
+      },
+      {
+        "label": "Насос включён",
+        "unit": "",
+        "source": [
+          "BoilerTest",
+          "On"
+        ],
+        "decimals": null
+      },
+      {
+        "label": "Число пусков",
+        "unit": "шт.",
+        "source": [
+          "BoilerTest",
+          "Count"
+        ],
+        "decimals": 0
+      }
+    ]
+  },
+  "values": [
+    4.25,
+    true,
+    27
+  ]
+}

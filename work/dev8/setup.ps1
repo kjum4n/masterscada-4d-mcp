@@ -14,7 +14,7 @@ try {
     if (Test-Path lab){throw 'Use a fresh directory without lab'}
     if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)){throw '.NET SDK required'}
     if (-not (dotnet --list-runtimes | Select-String '^Microsoft.WindowsDesktop.App 8\.')){throw 'Windows Desktop Runtime 8 x64 required'}
-    New-Item -ItemType Directory -Path lab/bin,lab/user,lab/demo,lab/jobs | Out-Null
+    New-Item -ItemType Directory -Path lab/bin,lab/user,lab/demo,lab/jobs,lab/archives | Out-Null
     foreach($dir in 'fixtures','results'){if(-not (Test-Path $dir)){New-Item -ItemType Directory -Path $dir | Out-Null}}
     Copy-Item -LiteralPath "$base\Configs" -Destination lab -Recurse
     Get-ChildItem -LiteralPath $b -File | Where-Object Name -NotLike 'Probe.*' | Copy-Item -Destination lab/bin
