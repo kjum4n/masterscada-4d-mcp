@@ -1673,12 +1673,12 @@ def native_analog_scales(expected_revision:str,ids:list[StrictInt])->dict:
 
 @server.tool(annotations=READ_ONLY)
 def native_analog_scale_plan(expected_revision:str,edits:list[design.ScaleEdit])->dict:
-    """Preview fixed LoLo/Lo/Hi/HiHi changes on local REAL and LREAL scales. Require old values, validate ordering and recheck links on a temporary editor copy."""
+    """Preview enabled LoLo/Lo/Hi/HiHi changes on local fixed REAL and LREAL scales, including Text and Priority fields such as HiText and HiPriority. Require old values, validate ordering and recheck links on a temporary editor copy."""
     return design.analog(expected_revision,edits=edits)
 
 @server.tool()
 def native_analog_scale_apply(expected_revision:str,edits:list[design.ScaleEdit],plan_id:str)->dict:
-    """Apply a verified analog threshold plan to a new offline revision. No remote write, deployment or alarm acknowledgment."""
+    """Apply a verified analog threshold and alarm message plan to a new offline revision. No remote write, deployment or alarm acknowledgment."""
     return design.analog(expected_revision,edits=edits,plan_id=plan_id)
 
 @server.tool(annotations=READ_ONLY)

@@ -17,19 +17,23 @@ async def run(rev,ids):
         assert level['editable'] and not level['issues'] and level['values']['Hi']==850 and level['values']['Lo']==180
         assert not before[1]['editable'] and before[1]['issues']==['not_analog']
         assert not before[2]['editable']
-        edit=dict(id=ids[0],expected=dict(Hi=850,Lo=180),values=dict(Hi=720,Lo=250))
+        edit=dict(id=ids[0],expected=dict(Hi=850,Lo=180,HiText='Synthetic upper limit',LoText='Synthetic lower limit',
+                    HiPriority=500,LoPriority=500),values=dict(Hi=720,Lo=250,HiText='Bench high warning',
+                    LoText='Bench low warning',HiPriority=620,LoPriority=410))
         args=dict(expected_revision=rev,edits=[edit])
         plan=await call('native_analog_scale_plan',**args)
-        assert len(plan['changes'])==2 and not plan['saved']
+        assert len(plan['changes'])==6 and not plan['saved']
         print('PASS analog plan',flush=True)
         await call('native_analog_scale_apply',**args,plan_id='bad',error='analog plan mismatch')
         await call('native_analog_scale_plan',expected_revision=rev,
-                   edits=[dict(edit,values=dict(Hi=120,Lo=220))],error='ordering')
+                   edits=[dict(edit,values=dict(edit['values'],Hi=120,Lo=220))],error='ordering')
         saved=await call('native_analog_scale_apply',**args,plan_id=plan['plan_id'])
         child=saved['revision']
         assert saved['saved']
         after=await read(child)
-        assert after[1:]==before[1:] and after[0]==dict(level,values=dict(level['values'],Hi=720,Lo=250))
+        assert after[1:]==before[1:] and after[0]==dict(level,values=dict(level['values'],Hi=720,Lo=250),
+            messages=dict(level['messages'],Hi='Bench high warning',Lo='Bench low warning'),
+            priorities=dict(level['priorities'],Hi=620,Lo=410))
         await call('native_analog_scale_plan',expected_revision=child,edits=[edit],error='stale threshold')
         noop=await call('native_analog_scale_plan',expected_revision=child,edits=[dict(edit,expected=edit['values'])])
         assert not noop['changes']
@@ -50,14 +54,14 @@ async def observe_child(folder,outputs,expected):
         version=str(version),tags={name:[i,typ] for i,name,typ in outputs}))
     with ThreadPoolExecutor(max_workers=1) as executor:
         async with client.connect() as (_,call):
-            work=executor.submit(design.n.demo_bench.run,s,folder,outputs,{'finish':[0,160]}, {},
+            work=executor.submit(design.n.demo_bench.run,s,folder,outputs,{'finish':[0,235]}, {},
                 judge=lambda rows:dict(scans=len(rows)),diagnostics=True)
             trace=folder/'bench/trace.jsonl'
             while not trace.exists() or trace.stat().st_size<40:
                 if work.done():raise RuntimeError(work.result())
                 time.sleep(.1)
             seen=set()
-            for i in range(4):
+            for i in range(6):
                 current=await call('runtime_scale_read',tags=['Level'],seconds=2)
                 row=current['tags']['Level']
                 values={key:entry['value'] for key,entry in row['scale'].items()}
@@ -73,6 +77,11 @@ async def observe_child(folder,outputs,expected):
             assert sum(x['state']=='different' for x in mismatch['tags']['Level']['fields'])==2
             await call('runtime_scale_check',expected={'Raw':expected},error='signal ID or type mismatch')
             print('PASS verified scale, two mismatches and wrong alias refused',flush=True)
+            alarm=await call('runtime_alarm_cycles',seconds=60,page_size=4,pages=8,min_severity=400)
+            observed={(r['message'],r['severity']) for r in alarm['cycles']}
+            print('Archived AI messages and priorities',observed,flush=True)
+            assert not alarm['possibly_more'] and observed=={('Bench high warning',620),('Bench low warning',410)}
+            assert not alarm['paired_only']['overlap_ms']
             result=work.result()
             assert result['stopped'] and result['imitation'] and not result['tag_writes']
             assert seen=={'ActiveHi','ActiveLo'}

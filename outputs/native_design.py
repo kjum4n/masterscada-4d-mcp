@@ -464,7 +464,7 @@ def summarize(changes):
     for x in changes:
         kind=x['kind']
         key=x['field']
-        check(key in RULES[kind] or (kind=='limits' and key in ('LoLo','Lo','Hi','HiHi')) or (kind=='graphic' and key=='display_source') or (kind=='alarm' and key=='create') or (kind=='archive' and key in ('enabled','template')) or (kind=='pen' and key in ('append','remove')),'unknown summary field')
+        check(key in RULES[kind] or (kind=='limits' and key in SCALE_FIELDS) or (kind=='graphic' and key=='display_source') or (kind=='alarm' and key=='create') or (kind=='archive' and key in ('enabled','template')) or (kind=='pen' and key in ('append','remove')),'unknown summary field')
         group=fields.setdefault(kind,{})
         group[key]=group.get(key,0)+1
     return dict(utc=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
@@ -484,7 +484,7 @@ def journal_entry(h):
     for name,group in s['fields'].items():
         check(name in RULES and type(group)==dict and group,'invalid summary kind')
         for field,count in group.items():
-            check((field in RULES[name] or (name=='limits' and field in ('LoLo','Lo','Hi','HiHi')) or (name=='graphic' and field=='display_source') or (name=='alarm' and field=='create') or (name=='archive' and field in ('enabled','template')) or (name=='pen' and field in ('append','remove'))) and type(count)==int and 1<=count<=s['objects'],'invalid summary count')
+            check((field in RULES[name] or (name=='limits' and field in SCALE_FIELDS) or (name=='graphic' and field=='display_source') or (name=='alarm' and field=='create') or (name=='archive' and field in ('enabled','template')) or (name=='pen' and field in ('append','remove'))) and type(count)==int and 1<=count<=s['objects'],'invalid summary count')
             total+=count
     check(s['objects']<=total<=s['objects']*20,'invalid summary total')
     return dict(out,recorded=True,utc=stamp.strftime('%Y-%m-%dT%H:%M:%SZ'),objects=s['objects'],changes=total,fields=s['fields'])
@@ -681,10 +681,12 @@ def display_swap(rev,screen,patches,read_db,plan_id=None):
                         commands_preserved=sum(x['direction']=='command' for x in before))
 
 LimitName=Literal['LoLo','Lo','Hi','HiHi']
+ScaleField=Literal['LoLo','Lo','Hi','HiHi','LoLoText','LoText','HiText','HiHiText','LoLoPriority','LoPriority','HiPriority','HiHiPriority']
+SCALE_FIELDS=('LoLo','Lo','Hi','HiHi','LoLoText','LoText','HiText','HiHiText','LoLoPriority','LoPriority','HiPriority','HiHiPriority')
 class ScaleEdit(p.Strict):
     id:w.Id
-    expected:dict[LimitName,StrictInt|StrictFloat]=Field(min_length=1,max_length=4)
-    values:dict[LimitName,StrictInt|StrictFloat]=Field(min_length=1,max_length=4)
+    expected:dict[ScaleField,StrictInt|StrictFloat|str]=Field(min_length=1,max_length=12)
+    values:dict[ScaleField,StrictInt|StrictFloat|str]=Field(min_length=1,max_length=12)
 
 def scale_issues(row):
     if row.get('kind')!='MasterSCADA.Scale.AI':return ['not_analog']
@@ -712,18 +714,29 @@ def scale_prediction(before,edits):
     for row,x in zip(expected,edits,strict=True):
         check(row['id']==x.id and row['editable'],'fixed local REAL scale required')
         check(x.values.keys()==x.expected.keys(),'match expected and proposed keys')
-        modified={}
-        for key,v in x.values.items():
+        job=dict(id=x.id)
+        for field,v in x.values.items():
+            key=field.removesuffix('Text').removesuffix('Priority')
             check(row['enabled'][key] and row['values'][key] is not None,'disabled or missing threshold')
-            old=row['values'][key]
-            check(old==x.expected[key],'stale threshold')
-            check(-1e30<=v<=1e30,'threshold out of bounds')
+            if field.endswith('Text'):
+                group='messages'
+                check(type(v)==str and 1<=len(v)<=180 and v==v.strip() and not v.startswith(('=','+','-','@'))
+                      and all(c.isprintable() and c not in '{}<>\\\\' for c in v),'plain alarm message')
+            elif field.endswith('Priority'):
+                group='priorities'
+                check(type(v)==int and 1<=v<=1000,'integer priority 1..1000 required')
+            else:
+                group='values'
+                check(type(v) in (int,float) and -1e30<=v<=1e30,'threshold out of bounds')
+            old=row[group][key]
+            original=x.expected[field]
+            check(old==original and (group!='priorities' or type(original)==int),'stale threshold or alarm setting')
             if old!=v:
-                changes.append(dict(id=x.id,kind='limits',field=key,before=old,after=v))
-                row['values'][key]=v
-                modified[key]=v
+                changes.append(dict(id=x.id,kind='limits',field=field,before=old,after=v))
+                row[group][key]=v
+                job.setdefault(group,{})[key]=v
         check(not scale_issues(row),'invalid threshold ordering or range')
-        jobs.append(dict(id=x.id,values=modified) if modified else dict(id=x.id))
+        jobs.append(job)
     return expected,changes,jobs
 
 def analog(rev,ids=None,edits=None,plan_id=None):

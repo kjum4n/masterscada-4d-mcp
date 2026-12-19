@@ -23,7 +23,8 @@ using MasterSCADA.Scheme.Types;
 
 using MasterSCADA.Scheme.Services.ValueType;
 using InSAT.Framework.Core.Services.Item.ScaleType;
-record AnalogChoice(long id,Dictionary<string,double> values=null);
+record AnalogChoice(long id,Dictionary<string,double> values=null,
+                    Dictionary<string,string> messages=null,Dictionary<string,int> priorities=null);
 partial class Probe {
     static object AnalogSettings(ItemInstance root,AnalogChoice[] requests,out bool changed){
         Guard(requests.Length is >=1 and <=32 && requests.Select(x=>x.id).Distinct().Count()==requests.Length,"analog selection");
@@ -36,7 +37,8 @@ partial class Probe {
         }
         var results=new List<object>();
         changed=false;
-        var editing=requests.Any(x=>x.values!=null);
+        bool Writes(AnalogChoice x)=>x.values!=null || x.messages!=null || x.priorities!=null;
+        var editing=requests.Any(Writes);
         using var tx=editing?root.ProjectInstance.ActionManager.CreateTransaction("Offline analog thresholds"):null;
         foreach(var req in requests){
             var it=root.ProjectInstance.ItemById(req.id,RequestMode.WaitRequest);
@@ -45,7 +47,7 @@ partial class Probe {
             var svc=it.GetService<ScaleTypeService>();
             var kind=svc.ScaleType?.ItemType.TypeName;
             if(kind!="MasterSCADA.Scale.AI"){
-                Guard(req.values==null,"analog scale required");
+                Guard(!Writes(req),"analog scale required");
                 results.Add(new {id=it.Id,name=it.DisplayName,type=typ,kind,editable=false});
                 continue;
             }
@@ -65,6 +67,43 @@ partial class Probe {
             }
             Guard(links.Count<=2048,"too many links");
             var editable=own && !dynamic && (typ=="REAL" || typ=="LREAL");
+            void CheckSetting(string name){
+                Guard(editable,"fixed local scale required");
+                var found=settings.Childs.Where(x=>x.RefName==name).ToArray();
+                Guard(found.Length==0 || (found.Length==1 && found[0].ItemType.TypeName=="MasterSCADA.Scale.Var"),
+                      "invalid local scale setting");
+            }
+            if(req.messages!=null){
+                Guard(req.messages.Count is >=1 and <=4,"message count");
+                foreach(var (key,v) in req.messages){
+                    CheckSetting(key+"Text");
+                    Guard(!string.IsNullOrWhiteSpace(v) && v.Length<=180 && v==v.Trim() && !"=+-@".Contains(v[0])
+                          && !v.Any(c=>char.IsControl(c) || "{}<>\\".Contains(c)),"plain alarm message");
+                    switch(key){
+                        case "LoLo" when ai.UseLoLo:ai.LoLoText=v;break;
+                        case "Lo" when ai.UseLo:ai.LoText=v;break;
+                        case "Hi" when ai.UseHi:ai.HiText=v;break;
+                        case "HiHi" when ai.UseHiHi:ai.HiHiText=v;break;
+                        default:throw new Exception("Disabled or unsupported threshold");
+                    }
+                    changed=true;
+                }
+            }
+            if(req.priorities!=null){
+                Guard(req.priorities.Count is >=1 and <=4,"priority count");
+                foreach(var (key,v) in req.priorities){
+                    CheckSetting(key+"Priority");
+                    Guard(v is >=1 and <=1000,"priority range");
+                    switch(key){
+                        case "LoLo" when ai.UseLoLo:ai.LoLoPriority=v;break;
+                        case "Lo" when ai.UseLo:ai.LoPriority=v;break;
+                        case "Hi" when ai.UseHi:ai.HiPriority=v;break;
+                        case "HiHi" when ai.UseHiHi:ai.HiHiPriority=v;break;
+                        default:throw new Exception("Disabled or unsupported threshold");
+                    }
+                    changed=true;
+                }
+            }
             if(req.values!=null){
                 Guard(editable && req.values.Count is >=1 and <=4,"fixed local REAL scale required");
                 foreach(var (key,v) in req.values){
