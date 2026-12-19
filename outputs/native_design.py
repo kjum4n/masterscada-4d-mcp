@@ -553,7 +553,7 @@ def summarize(changes):
     for x in changes:
         kind=x['kind']
         key=x['field']
-        check(key in RULES[kind] or (kind=='limits' and key in SCALE_FIELDS) or (kind=='graphic' and key=='display_source') or (kind=='alarm' and key=='create') or (kind=='archive' and key in ('enabled','template')) or (kind=='pen' and key in ('append','remove')),'unknown summary field')
+        check(key in RULES[kind] or (kind=='limits' and key in SCALE_FIELDS) or (kind=='graphic' and key=='display_source') or (kind=='alarm' and key=='create') or (kind=='archive' and key in ('enabled','template','create')) or (kind=='pen' and key in ('append','remove')),'unknown summary field')
         group=fields.setdefault(kind,{})
         group[key]=group.get(key,0)+1
     return dict(utc=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
@@ -576,7 +576,7 @@ def journal_entry(h):
     for name,group in s['fields'].items():
         check(name in RULES and type(group)==dict and group,'invalid summary kind')
         for field,count in group.items():
-            check((field in RULES[name] or (name=='limits' and field in SCALE_FIELDS) or (name=='graphic' and field=='display_source') or (name=='alarm' and field=='create') or (name=='archive' and field in ('enabled','template')) or (name=='pen' and field in ('append','remove'))) and type(count)==int and 1<=count<=s['objects'],'invalid summary count')
+            check((field in RULES[name] or (name=='limits' and field in SCALE_FIELDS) or (name=='graphic' and field=='display_source') or (name=='alarm' and field=='create') or (name=='archive' and field in ('enabled','template','create')) or (name=='pen' and field in ('append','remove'))) and type(count)==int and 1<=count<=s['objects'],'invalid summary count')
             total+=count
     check(s['objects']<=total<=s['objects']*20,'invalid summary total')
     return dict(out,recorded=True,utc=stamp.strftime('%Y-%m-%dT%H:%M:%SZ'),objects=s['objects'],changes=total,fields=s['fields'])
@@ -598,6 +598,56 @@ def journal(rev,limit=12):
             h=w.receipt(h['parent'])[0]
         check(h['parent'] not in seen,'history cycle')
         return dict(revision=rev,entries=entries,earlier=h['parent'],scope='Active ancestry only. Missing summaries are legacy or non-design revisions. No raw values or item IDs.')
+
+class ArchivePreset(p.Strict):
+    name:str=Field(min_length=1,max_length=48)
+    min_ms:StrictInt=Field(default=1000,ge=0,le=86400000)
+    max_ms:StrictInt=Field(default=60000,ge=1,le=86400000)
+    on_change:StrictBool=True
+    deadband:StrictInt|StrictFloat=0
+    percent:StrictBool=False
+    on_shutdown:StrictBool=True
+    all_samples:StrictBool=False
+
+def preset_request(preset):
+    name=preset.name
+    check((name[0].isalpha() or name[0]=='_') and name==name.strip() and
+          all(c.isalpha() or c.isdecimal() or c in '_ -' for c in name),'invalid archive template name')
+    check(preset.min_ms<=preset.max_ms,'archive period order')
+    check(not preset.percent or preset.deadband<=100,'deadband percentage')
+    fields=preset.model_dump(exclude={'name'})
+    validate(Batch(items=[Edit(id=1,kind='archive',fields=fields)]))
+    return dict(new_archive=name,items=[dict(id=0,kind='archive',fields=fields)])
+
+def archive_preset(rev,preset,plan_id=None):
+    request=preset_request(preset)
+    fields=request['items'][0]['fields']
+    with store.editor_lock():
+        h=w.active(rev)
+        token=m.signature([store.VERSION,'archive template',rev,h['files'],request])
+        if plan_id is not None:check(token==plan_id,'archive template plan mismatch')
+        with n.scratch(n.directory(rev),h['files']) as job:
+            def run(query):return store.invoke(job,'native',dict(job=job,design=query))
+            result=run(request)
+            row,=result['rows']
+            i=row['id']
+            check(i>0 and row['kind']=='archive' and row['scope']=='library' and row['name']==preset.name,
+                  'unexpected archive template identity')
+            created=result['created']
+            check(all(k in row['after'] and row['after'][k]==v for k,v in fields.items()),
+                  'archive configuration differs, use native_design_plan for an existing template')
+            if created:
+                check(not row['consumers'],'new template has consumers')
+                audit([dict(id=i,kind='archive',fields=fields)],[row])
+                check(run(dict(items=[dict(id=i)]))==[dict(row,before=row['after'])],'archive template changed on reopen')
+            else:check(row['before']==row['after'],'existing template modified')
+            publish=bool(created and plan_id is not None)
+            if publish:
+                summary=summarize([dict(id=i,kind='archive',field='create')])
+                n.publish(job,h['rows'],rev,design_summary=summary)
+            return dict(revision=job if publish else rev,parent_revision=rev,plan_id=token,verified=True,saved=publish,
+                        action='create' if created else 'unchanged',template=detail([row])[0],
+                        scope='Local archive template only. No signals assigned. Use the saved ID for bindings.')
 
 class ArchiveTarget(p.Strict):
     id:w.Id

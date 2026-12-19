@@ -8,7 +8,29 @@ import client
 s=ms.store
 from test_pen_editor import request
 async def run(rev,ids,template,screen,trend):
-    async with client.connect() as (_,call):
+    origin=rev
+    original_template=template
+    async with client.connect(profile='design') as (_,call):
+        if '--preset' in sys.argv:
+            preset=dict(name='Bench readings',deadband=0.25,percent=False,min_ms=500,max_ms=2000,
+                        on_change=True,on_shutdown=True,all_samples=False)
+            options=dict(expected_revision=rev,preset=preset)
+            preview=await call('native_archive_template_plan',**options)
+            assert preview['action']=='create' and not preview['saved']
+            await call('native_archive_template_apply',**options,plan_id='incorrect',error='plan mismatch')
+            saved=await call('native_archive_template_apply',**options,plan_id=preview['plan_id'])
+            assert saved['saved'] and saved['verified']
+            rev=saved['revision']
+            template=saved['template']['id']
+            assert template!=original_template and not saved['template']['archive_users']
+            options.update(expected_revision=rev)
+            identical=await call('native_archive_template_plan',**options)
+            assert identical['action']=='unchanged' and identical['template']==saved['template']
+            await call('native_archive_template_plan',expected_revision=rev,preset=dict(preset,deadband=2),
+                       error='configuration differs')
+            journal=await call('native_design_journal',expected_revision=rev)
+            assert journal['entries'][0]['fields']=={'archive':{'create':1}}
+            print('PASS local archive template, reopen, no-op, conflict, journal',flush=True)
         async def read(version):
             return (await call('native_signal_archives',expected_revision=version,ids=ids))['signals']
         async def coverage(version):
@@ -18,7 +40,7 @@ async def run(rev,ids,template,screen,trend):
         assert not original['runtime_batches'] and not original['all_inputs_planned']
         old=await read(rev)
         print('Initial',[(x['name'],x['enabled'],x['template_name']) for x in old],flush=True)
-        assert old[0]['enabled'] and old[0]['template']==template
+        assert old[0]['enabled'] and old[0]['template']==original_template
         assert all(not x['enabled'] for x in old[1:])
         def target(x,enable):
             return dict(id=x['id'],enabled=enable,expected_enabled=x['enabled'],expected_template=x['template'],
@@ -42,9 +64,9 @@ async def run(rev,ids,template,screen,trend):
         assert [x['reason'] for x in diagnostic['skipped_pens']]==['disabled','disabled']
         print('PASS pen to archive batch and two disabled inputs',flush=True)
         print('PASS trend coverage before and after',original['counts'],uses['counts'],flush=True)
-        assert rows[0]==old[0] and all(x['enabled'] and x['template']==template for x in rows)
+        assert rows[0]==old[0] and all(x['enabled'] and x['template']==template for x in rows[1:])
         assert [x['tracked_links'] for x in rows]==[x['tracked_links'] for x in old]
-        noop=await call('native_signal_archive_plan',expected_revision=updated,targets=[target(x,True) for x in rows])
+        noop=await call('native_signal_archive_plan',expected_revision=updated,targets=[target(x,True) for x in rows[1:]])
         assert not noop['changes']
         journal=await call('native_design_journal',expected_revision=updated)
         assert journal['entries'][0]['recorded']
@@ -55,6 +77,12 @@ async def run(rev,ids,template,screen,trend):
         assert (await call('native_restore_apply',**restore,plan_id=undo['plan_id']))['switched']
         assert await read(rev)==old
         print('PASS archive assignment, flag, reopen, journal, no-op and restore',flush=True)
+        if origin!=rev:
+            restore=dict(expected_revision=rev,target_revision=origin)
+            undo=await call('native_restore_plan',**restore)
+            assert (await call('native_restore_apply',**restore,plan_id=undo['plan_id']))['switched']
+            assert await read(origin)==old
+            print('PASS restored original template selection',flush=True)
         return updated,diagnostic['runtime_batches'][0]
 
 async def check_runtime(folder,outputs,batch):

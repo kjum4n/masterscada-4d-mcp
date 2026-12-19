@@ -24,7 +24,7 @@ using MasterSCADA.Scheme.Types;
 
 using System.Text.RegularExpressions;
 record DesignNode(long id,string kind,Dictionary<string,JsonElement> fields);
-record DesignRequest(DesignNode[] items,bool allow_library=false,bool allow_shared=false,bool allow_driver=false,bool allow_rebind=false,long trend_id=0,bool seed_pens=false,bool seed_analog=false,bool seed_alarm=false,bool seed_archive=false,bool seed_scale=false);
+record DesignRequest(DesignNode[] items,bool allow_library=false,bool allow_shared=false,bool allow_driver=false,bool allow_rebind=false,long trend_id=0,bool seed_pens=false,bool seed_analog=false,bool seed_alarm=false,bool seed_archive=false,bool seed_scale=false,string new_archive=null);
 partial class Probe {
     const string AlarmUse="MasterSCADA.AlarmUsage", HistoryType="MasterSCADA.ArchiveTemplate",
         Channel="MasterSCADA.System.Channel",JournalUse="MasterSCADA.View.JournalUsage";
@@ -147,6 +147,29 @@ partial class Probe {
         it.SetProperty(key,next);
     }
     static object DesignStep(ItemInstance root,DesignRequest req,out bool changed){
+        if(req.new_archive!=null){
+            var name=req.new_archive;
+            Guard(req.items.Length==1 && req.items[0].kind=="archive" && req.items[0].id==0 &&
+                Regex.IsMatch(name,@"\A[\p{L}_][\p{L}\p{Nd}_ -]{0,47}\z") && name==name.Trim(),"local archive template name");
+            var lib=Library(root,"ProjectLibrary");
+            var box=lib.FindChildByRefNameSimple("ArchiveTemplates");
+            Guard(box!=null,"local archive folder not found");
+            var archive=box.Childs.SingleOrDefault(x=>string.Equals(x.DisplayName,name,StringComparison.OrdinalIgnoreCase));
+            var created=archive==null;
+            if(created){
+                using var insert=root.ProjectInstance.ActionManager.CreateTransaction("Create local archive template");
+                archive=lib.ManagementService.InsertAutoChild(TypesManager.Instance.GetItemType(HistoryType));
+                Guard(archive!=null && archive.Parent.Id==box.Id,"unexpected archive template parent");
+                archive.DisplayName=name;
+                insert.Commit();
+            }
+            Guard(archive.ItemType.TypeName==HistoryType && archive.DisplayName==name,"local template name conflict");
+            var record=new DesignNode(archive.Id,"archive",created?req.items[0].fields:null);
+            var rows=DesignStep(root,new DesignRequest(new[]{record},allow_library:true),out var edited);
+            Guard(created || !edited,"existing template changed");
+            changed=created;
+            return new{created,rows};
+        }
         if(req.trend_id!=0){
             Guard(req.items.Length==0,"read pens only");
             var trend=root.ProjectInstance.ItemById(req.trend_id,RequestMode.WaitRequest);

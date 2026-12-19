@@ -1741,7 +1741,7 @@ runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime
 runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_archive_paths runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_alarm_journal runtime_trend_table runtime_period_preview runtime_change_preview runtime_matrix_preview""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_instance_link_plan native_instance_settings_preview native_dependencies native_library native_library_browse
-native_project_scan native_signal_impact native_history native_journal_review native_design_catalog native_design_read native_design_schema native_design_journal
+native_project_scan native_signal_impact native_history native_journal_review native_archive_template_plan native_design_catalog native_design_read native_design_schema native_design_journal
 native_report_catalog native_report_read native_report_sources native_report_processing_check native_report_binding_check native_report_reference_check native_report_filter_review native_report_compare native_report_audit
 native_screen_bindings native_popup_routes native_screen_pair_suggest native_screen_pattern_preview native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_pen_theme native_template_archives native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
 native_address_preview address_map_review native_modbus_map modbus_map_check modbus_map_compare modbus_table_review modbus_readdress_preview""".split()
@@ -1758,7 +1758,7 @@ demo_block_create_plan demo_block_list demo_block_patch_plan demo_block_patch_ap
 native_programs native_read native_edit_plan native_edit_apply native_patch_plan native_layout_plan native_patch_apply
 native_enum_plan native_enum_apply native_library native_library_browse native_algorithm_read native_algorithm_diagnose native_algorithm_plan native_algorithm_apply""".split(),
     'objects':_COMMON_OFFLINE+"""native_object_library native_object_plan native_object_apply
-native_instance_link_plan native_instance_link_apply native_template_defaults_plan native_template_defaults_apply native_template_archives native_template_archive_plan native_template_archive_apply native_instance_settings_preview native_equipment_screen native_equipment_panel_plan native_equipment_panel_apply
+native_archive_template_plan native_archive_template_apply native_instance_link_plan native_instance_link_apply native_template_defaults_plan native_template_defaults_apply native_template_archives native_template_archive_plan native_template_archive_apply native_instance_settings_preview native_equipment_screen native_equipment_panel_plan native_equipment_panel_apply
 native_screen_bindings native_screen_template_check native_screen_pair_suggest native_screen_layout_review
 native_library native_library_browse native_programs native_signal_archives native_archive_coverage""".split(),
     'reports':_COMMON_OFFLINE+"""demo_rollback demo_report_preview demo_report_list demo_report_read demo_report_plan demo_report_apply demo_report_pdf
@@ -1774,7 +1774,7 @@ native_design_plan native_design_apply native_trend_pens native_trend_swap nativ
 native_pen_style_preview native_pen_theme native_trend_review native_address_preview address_map_review
 native_screen_bindings native_popup_routes native_display_swap_plan native_display_swap_apply native_screen_template_check
 native_screen_layout_review native_screen_grid_preview native_screen_pair_suggest native_screen_pattern_preview
-native_template_archives native_template_archive_plan native_template_archive_apply native_signal_archives native_signal_archive_plan native_signal_archive_apply native_archive_coverage native_alarm_bindings
+native_archive_template_plan native_archive_template_apply native_template_archives native_template_archive_plan native_template_archive_apply native_signal_archives native_signal_archive_plan native_signal_archive_apply native_archive_coverage native_alarm_bindings
 native_alarm_create_plan native_alarm_create_apply native_analog_scales native_analog_scale_plan native_analog_scale_apply native_analog_template_preview
 native_modbus_map modbus_map_check modbus_map_compare modbus_readdress_preview modbus_table_review""".split()
 }
@@ -2035,6 +2035,16 @@ def runtime_archive_paths(paths:list[online.ArchivePath],seconds:StrictInt=60,mi
                           max_gap_ms:StrictInt|None=None,end_ms:StrictInt|None=None)->dict:
     """Check archive coverage on both sides of 1..3 supplied ReadValue links. Both endpoints must be approved. A provider sample cannot confirm the target."""
     return online.verify_paths(paths,seconds,min_good,max_gap_ms,end_ms)
+
+@server.tool(annotations=READ_ONLY)
+def native_archive_template_plan(expected_revision:str,preset:design.ArchivePreset)->dict:
+    """Preview a named archive template in the local project library with explicit timing and deadband settings. Existing names require identical settings."""
+    return design.archive_preset(expected_revision,preset)
+
+@server.tool()
+def native_archive_template_apply(expected_revision:str,preset:design.ArchivePreset,plan_id:str)->dict:
+    """Save a verified archive template on an offline revision, without assigning it to any signals."""
+    return design.archive_preset(expected_revision,preset,plan_id)
 
 if __name__=="__main__":
     main()
