@@ -15,6 +15,54 @@ check=reports.check
 class Strict(BaseModel):
     model_config=ConfigDict(strict=True,extra='forbid')
 
+class ProcessingRule(Strict):
+    column:StrictInt=Field(gt=0,lt=2**63)
+    signal:StrictInt=Field(gt=0,lt=2**63)
+    op:Literal['flow','mean','sum','counter']
+    method:Literal['linear','step']|None=None
+    per:Literal['hour','minute','second']|None=None
+    interval_unit:Literal['Hour','Day','Minute','Second','Month']|None=None
+    bad_as_null:bool|None=None
+
+def expected_settings(rule):
+    flow=rule.op=='flow'
+    check((rule.per is not None)==flow and (rule.method is not None)==flow,
+          'only flow requires both method and per')
+    fields=dict(mode='Periodic',aggregate=dict(flow='Integral',mean='Average',counter='Delta',sum='Sum')[rule.op])
+    if rule.interval_unit is not None:fields['interval_unit']=rule.interval_unit
+    if rule.bad_as_null is not None:fields['bad_as_null']=rule.bad_as_null
+    if flow:
+        fields.update(integration_method='Trapezium' if rule.method=='linear' else 'LeftRectangle',
+                      divisor=dict(hour=3600,minute=60,second=1)[rule.per])
+    return fields
+
+def processing_check(revision,report,expected):
+    check(1<=len(expected)<=64 and len({r.column for r in expected})==len(expected),'select 1..64 distinct columns')
+    rules=[expected_settings(r) for r in expected]
+    src=native('sources',revision,report=report)
+    check(src.get('report')==report and src.get('revision')==revision and 'truncated' in src,
+          'rebuild the editor adapter for report settings')
+    checks=[]
+    for rule,fields in zip(expected,rules,strict=True):
+        matches=[r for r in src['signals'] if r['column']==rule.column]
+        issues=[]
+        changes=[]
+        if not matches:issues.append('outside_selection_or_missing' if src['truncated'] else 'missing_column')
+        elif len(matches)>1:issues.append('ambiguous_column')
+        else:
+            row=matches[0]
+            if row.get('id')!=rule.signal:issues.append('signal_mismatch')
+            if row.get('type') not in ('INT','DINT','DWORD','LINT','REAL','LREAL'):issues.append('unsupported_type')
+            settings=row.get('settings') or {}
+            for name,value in fields.items():
+                actual=settings.get(name)
+                if actual!=value or isinstance(value,bool)!=isinstance(actual,bool):
+                    issues.append('unknown_'+name if actual is None else 'wrong_'+name)
+                    changes.append(dict(field=name,actual=actual,expected=value))
+        checks.append(dict(column=rule.column,passed=not issues,issues=issues,differences=changes))
+    return dict(revision=revision,report=report,passed=all(r['passed'] for r in checks),checks=checks,
+                truncated=src['truncated'],scope='Selected numeric archive columns and periodic defaults only. Interval expressions, actual runtime overrides and report formulas are not evaluated.')
+
 class Period(Strict):
     kind:Literal['shift','day','month']
     date:str=Field(pattern=r'^\d{4}-\d{2}-\d{2}$',description='Local calendar date, first day for month')

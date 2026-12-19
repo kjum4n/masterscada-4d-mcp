@@ -21,7 +21,7 @@ using MasterSCADA.Scheme.Services.ValueType;
 
 using MasterSCADA.Scheme.Services;
 using MasterSCADA.Scheme.Types;
-record NativeReq(string job,long id,long target,string value,string expected,long[] programs=null,Alter[] operations=null,LogicQuery logic=null,AssetReq assets=null,PeriodRequest period=null,MatrixRequest matrix=null,ExistingRequest existing=null,ExistingRequest[] bundle=null,bool tolerate=false,DesignRequest design=null,PenChange pen_change=null,ArchiveChoice[] signal_archives=null,AlarmInput alarms=null,DisplayBatch displays=null,ReportWires report_wires=null,AnalogChoice[] analog=null);
+record NativeReq(string job,long id,long target,string value,string expected,long[] programs=null,Alter[] operations=null,LogicQuery logic=null,AssetReq assets=null,PeriodRequest period=null,MatrixRequest matrix=null,ExistingRequest existing=null,ExistingRequest[] bundle=null,bool tolerate=false,DesignRequest design=null,PenChange pen_change=null,ArchiveChoice[] signal_archives=null,AlarmInput alarms=null,DisplayBatch displays=null,ReportWires report_wires=null,AnalogChoice[] analog=null,FlowEdit flow_edit=null);
 partial class Probe {
     static object Native(string bin,string lab){
         var r=JsonSerializer.Deserialize<NativeReq>(Console.In.ReadToEnd());
@@ -37,6 +37,11 @@ partial class Probe {
         if(r.analog!=null){
             var result=AnalogSettings(project.RootItem,r.analog,out var dirtyAnalog);
             if(dirtyAnalog)service.SaveProject();
+            return result;
+        }
+        if(r.flow_edit!=null){
+            var result=ChangeReportFlow(project.RootItem,r.flow_edit,out var dirtyFlow);
+            if(dirtyFlow)service.SaveProject();
             return result;
         }
         if(r.report_wires!=null){

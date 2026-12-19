@@ -1233,7 +1233,7 @@ def native_report_catalog(expected_revision:str,offset:StrictInt=0,limit:StrictI
 
 @server.tool(annotations=READ_ONLY)
 def native_report_sources(expected_revision:str,report:StrictInt)->dict:
-    """Inspect the first 128 archive columns of a native report with the editor. No script execution. Use column, not parameter ID, to build a new report."""
+    """Inspect the first 128 archive columns with stored mode, interval unit, bad-value handling, aggregate, integration method and divisor. Settings may be inactive or overridden at runtime. No script execution. Use column ID to build a report."""
     return periods.native('sources',expected_revision,report=report)
 
 @server.tool(annotations=READ_ONLY)
@@ -1736,7 +1736,7 @@ runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_ala
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
-native_report_catalog native_report_read native_report_sources native_report_binding_check native_report_reference_check native_report_filter_review native_report_compare native_report_audit
+native_report_catalog native_report_read native_report_sources native_report_processing_check native_report_binding_check native_report_reference_check native_report_filter_review native_report_compare native_report_audit
 native_screen_bindings native_popup_routes native_screen_pair_suggest native_screen_pattern_preview native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_pen_theme native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
 modbus_map_check modbus_map_compare modbus_table_review modbus_readdress_preview""".split()
 }
@@ -1878,6 +1878,21 @@ def runtime_matrix_preview(measures:list[matrix.Measure],equipment:list[matrix.L
                            output:Literal['data','xlsx','pdf','both']='data')->dict:
     """Preview grouped equipment totals from up to six approved numeric archive aliases in measure order. Reuse matrix measures for mean, sum, counter or flow with step/linear integration. Optionally return inline XLSX or PDF bytes as Base64 in files. No disk writes or scheduling."""
     return matrix.live_preview(measures,equipment,seconds,interval_seconds,output)
+
+@server.tool(annotations=READ_ONLY)
+def native_report_processing_check(expected_revision:str,report:StrictInt,expected:list[periods.ProcessingRule])->dict:
+    """Check periodic archive column IDs, signal IDs and aggregate settings on an editor copy. Flow requires method and per. Optionally compare interval_unit and bad_as_null. No expression evaluation or report changes."""
+    return periods.processing_check(expected_revision,report,expected)
+
+@server.tool()
+def native_report_flow_plan(expected_revision:str,report:StrictInt,settings:list[workspace.FlowSetting])->dict:
+    """Dry-run 1..24 existing periodic integral columns in one local report. Verify stored provider, current method and divisor, apply on scratch, reopen and compare bindings. New method is linear or step. per is hour, minute or second."""
+    return workspace.flow_edit(expected_revision,report,settings)
+
+@server.tool()
+def native_report_flow_apply(expected_revision:str,report:StrictInt,settings:list[workspace.FlowSetting],plan_id:str)->dict:
+    """Save a verified offline revision matching native_report_flow_plan. No changes to sources, captions or formulas."""
+    return workspace.flow_edit(expected_revision,report,settings,plan_id)
 
 if __name__=="__main__":
     main()

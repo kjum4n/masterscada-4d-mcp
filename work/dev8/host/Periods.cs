@@ -31,23 +31,91 @@ using System.Drawing;
 using Stimulsoft.Report.Chart;
 record PeriodDef(string name,string title,string unit,string kind,string start,string end,string metric);
 record PeriodRequest(long report,long column,PeriodDef[] forms,bool verify);
+record FlowSetting(long column,long signal,string current_method,double current_divisor,string method,int divisor);
+record FlowEdit(long report,FlowSetting[] settings);
 partial class Probe {
+    static object ChangeReportFlow(ItemInstance root,FlowEdit req,out bool dirty){
+        var tree=root.FindChildByRefNameSimple("ObjectRoot");
+        bool Local(ItemInstance x){
+            for(int k=0;x!=null && k<64;k++,x=x.Parent)if(x.Id==tree.Id)return true;
+            return false;
+        }
+        var report=root.ProjectInstance.ItemById(req.report,RequestMode.WaitRequest);
+        Guard(report?.ItemType.TypeName==ReportType && report.Parent?.ItemType.TypeName=="MasterSCADA.Reports" &&
+              Local(report) && req.settings.Length is >=1 and <=24,"select local report flow columns");
+        var sources=report.GetService<ReportService>().SourcesInstance;
+        var commands=new List<Action>();
+        var ids=new HashSet<long>();
+        const string prefix="MasterSCADA.ArchiveSourceColumn.";
+        foreach(var spec in req.settings){
+            var col=root.ProjectInstance.ItemById(spec.column,RequestMode.WaitRequest);
+            var arc=col?.Parent?.Parent;
+            Guard(ids.Add(spec.column) && col?.ItemType.TypeName==ReportType+".ArchiveSourceColumn" &&
+                arc?.ItemType.TypeName==ReportType+".ArchiveSource" && arc.Parent?.Id==sources.Id &&
+                Equals(arc.GetPropertyValue("MasterSCADA.ArchiveSource.GenerateValuesType"),GenerateValueType.Periodic) &&
+                Equals(col.GetPropertyValue(prefix+"AggregateDataType"),AggregateType.Integral),"expected periodic integral");
+            var src=Providers(col).Single();
+            Guard(src.Id==spec.signal && src.ItemType.TypeName==Attr && Local(src) &&
+                src.GetService<ValueTypeService>()?.ValueTypeString is "REAL" or "LREAL" or "DINT" or "INT" or "DWORD" or "LINT",
+                "flow signal mismatch");
+            var old=col.GetPropertyValue(prefix+"IntegrationMethod");
+            Guard(old is IntegrationMethodType && old.ToString()==spec.current_method &&
+                  spec.current_method is "Trapezium" or "LeftRectangle" &&
+                  spec.divisor is 1 or 60 or 3600 && spec.method is "Trapezium" or "LeftRectangle" &&
+                  Equals(col.GetPropertyValue(prefix+"ProcessingParameter"),spec.current_divisor),"flow settings changed");
+            var method=spec.method=="Trapezium"?IntegrationMethodType.Trapezium:IntegrationMethodType.LeftRectangle;
+            if(!Equals(old,method) || spec.current_divisor!=spec.divisor)commands.Add(()=>{
+                if(!Equals(old,method))col.SetProperty(prefix+"IntegrationMethod",method);
+                if(spec.current_divisor!=spec.divisor)col.SetProperty(prefix+"ProcessingParameter",(double)spec.divisor);
+                Guard(Equals(col.GetPropertyValue(prefix+"IntegrationMethod"),method) &&
+                      Equals(col.GetPropertyValue(prefix+"ProcessingParameter"),(double)spec.divisor) &&
+                      Providers(col).Single().Id==src.Id,"flow update mismatch");
+            });
+        }
+        dirty=commands.Count>0;
+        if(dirty){
+            using var tx=root.ProjectInstance.ActionManager.CreateTransaction("Report flow settings");
+            foreach(var action in commands)action();
+            tx.Commit();
+        }
+        return new {changed=commands.Count};
+    }
+    static object ProcessingSettings(ItemInstance arc,ItemInstance col){
+        const string src="MasterSCADA.ArchiveSource.";
+        const string field="MasterSCADA.ArchiveSourceColumn.";
+        string EnumName(ItemInstance it,string name){
+            var value=it.GetPropertyValue(name);
+            return value is Enum e && Enum.IsDefined(e.GetType(),e)?e.ToString():null;
+        }
+        var divisor=col.GetPropertyValue(field+"ProcessingParameter");
+        return new {
+            mode=EnumName(arc,src+"GenerateValuesType"),
+            interval_unit=EnumName(arc,src+"IntervalUnit"),
+            bad_as_null=arc.GetPropertyValue(src+"ConvertBadValuesToNull") as bool?,
+            aggregate=EnumName(col,field+"AggregateDataType"),
+            integration_method=EnumName(col,field+"IntegrationMethod"),
+            divisor=divisor is double scale && double.IsFinite(scale)?(double?)scale:null
+        };
+    }
     static (object,bool) PeriodRoot(ItemInstance root,PeriodRequest req){
         var report=root.ProjectInstance.ItemById(req.report,RequestMode.WaitRequest);
         SheetGuard(report?.ItemType.TypeName==ReportType,"select report ID");
         var path=new List<string>();
         for(var it=report;it!=null && path.Count<32;it=it.Parent)path.Add(it.DisplayName);
         var signals=new List<object>();
+        int available=0;
         ItemInstance selected=null;
         foreach(var arc in report.GetService<ReportService>().SourcesInstance.Childs.Where(i=>i.ItemType.TypeName==ReportType+".ArchiveSource")){
             foreach(var col in arc.Childs.Where(x=>x.ItemType.TypeName==ReportType+".ArchiveColumnsNode").SelectMany(x=>x.Childs)){
+                available++;
                 var p=Providers(col).SingleOrDefault();
                 if(col.Id==req.column)selected=p;
                 if(signals.Count<128)signals.Add(new {column=col.Id,name=col.DisplayName,source=arc.DisplayName,id=p?.Id,
-                    kind=p?.ItemType.TypeName,type=p?.GetService<ValueTypeService>()?.ValueTypeString});
+                    kind=p?.ItemType.TypeName,type=p?.GetService<ValueTypeService>()?.ValueTypeString,
+                    settings=col.ItemType.TypeName==ReportType+".ArchiveSourceColumn"?ProcessingSettings(arc,col):null});
             }
         }
-        if(req.forms==null)return (new {report=report.Id,path,signals},false);
+        if(req.forms==null)return (new {report=report.Id,path,signals,total_columns=available,truncated=available>signals.Count},false);
         SheetGuard(selected!=null && selected.GetService<ValueTypeService>().ValueTypeString is "INT" or "DINT" or "DWORD" or "LINT" or "REAL" or "LREAL","select a numeric archive column");
         var owner=report.Parent.Parent.Parent;
         SheetGuard(owner.ItemType.TypeName==Obj && report.Parent.ItemType.TypeName=="MasterSCADA.Reports","object reports only");

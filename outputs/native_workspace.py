@@ -1,8 +1,8 @@
 """Local native project history, report sets and reversible edits."""
 from collections import Counter
 from xml.etree import ElementTree as ET
-from typing import Annotated
-from pydantic import Field,StrictInt
+from typing import Annotated,Literal
+from pydantic import Field,StrictInt,StrictFloat
 import json,os,re,uuid
 if __package__:from . import existing_reports as er
 else:import existing_reports as er
@@ -380,6 +380,61 @@ class ColumnBinding(p.Strict):
     source:er.Name
     column:er.Name
     signal:Id
+
+class FlowSetting(p.Strict):
+    column:Id
+    signal:Id
+    current_method:Literal['Trapezium','LeftRectangle']
+    current_divisor:StrictFloat=Field(ge=0,le=1e9,allow_inf_nan=False)
+    method:Literal['linear','step']
+    per:Literal['hour','minute','second']
+
+def predict_flow(before,settings):
+    from copy import deepcopy
+    check(before.get('truncated') is False,'need complete report source list')
+    expected=deepcopy(before)
+    changes=[]
+    commands=[]
+    for choice in settings:
+        selected=[r for r in expected['signals'] if r['column']==choice.column]
+        check(len(selected)==1 and selected[0].get('id')==choice.signal,'flow column or signal mismatch')
+        current=selected[0].get('settings') or {}
+        check(current.get('mode')=='Periodic' and current.get('aggregate')=='Integral','expected a periodic integral')
+        check(current.get('integration_method')==choice.current_method and current.get('divisor')==choice.current_divisor,
+              'flow settings changed')
+        method='Trapezium' if choice.method=='linear' else 'LeftRectangle'
+        divisor=dict(hour=3600,minute=60,second=1)[choice.per]
+        command=dict(column=choice.column,signal=choice.signal,current_method=choice.current_method,
+                     current_divisor=choice.current_divisor,method=method,divisor=divisor)
+        commands.append(command)
+        if method!=choice.current_method or divisor!=choice.current_divisor:
+            changes.append(command)
+            current.update(integration_method=method,divisor=divisor)
+    return expected,commands,changes
+
+def flow_edit(rev,report,settings,plan_id=None):
+    unique([report])
+    check(1<=len(settings)<=24,'select 1..24 flow columns')
+    unique([s.column for s in settings])
+    with store.editor_lock():
+        head=active(rev)
+        token=m.signature([store.VERSION,'flow-settings',rev,head['files'],report,[s.model_dump() for s in settings]])
+        if plan_id is not None:check(token==plan_id,'flow plan mismatch')
+        with n.scratch(n.directory(rev),head['files']) as job:
+            def inspect():
+                return store.invoke(job,'native',dict(job=job,period=dict(report=report,verify=True)))
+            before=inspect()
+            expected,commands,changes=predict_flow(before,settings)
+            template=bundle(job,[report])[0]['data']
+            result=store.invoke(job,'native',dict(job=job,flow_edit=dict(report=report,settings=commands)))
+            check(result['changed']==len(changes),'unexpected flow change count')
+            check(inspect()==expected,'archive settings differ after reopen')
+            check(bundle(job,[report])[0]['data']==template,'report template or bindings changed')
+            saved=plan_id is not None and bool(changes)
+            if saved:n.publish(job,head['rows'],rev)
+            return dict(revision=job if saved else rev,parent_revision=rev,report=report,plan_id=token,
+                        changes=changes,verified=True,saved=saved,
+                        scope='Stored periodic integral settings only. Review unit captions and dependent calculations separately.')
 
 class ColumnMove(ColumnBinding):
     current_signal:Id
