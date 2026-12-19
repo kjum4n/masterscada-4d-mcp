@@ -1599,5 +1599,20 @@ def native_alarm_create_apply(expected_revision:str,definitions:list[design.NewA
     """Apply verified local alarm definitions as one offline revision. No event generation, acknowledgments or deployment."""
     return design.alarms(expected_revision,definitions=definitions,plan_id=plan_id)
 
+@server.tool(annotations=READ_ONLY)
+def runtime_alarm_summary(seconds:StrictInt=60,min_severity:StrictInt=0,page_size:StrictInt=100,pages:StrictInt=4)->dict:
+    """Rank archived event groups by activation count. Up to 8 pages and 800 records per call. Counts include only examined rows. Groups are labels, not unique devices. No acknowledgments."""
+    return online.alarm_history(seconds,page_size,min_severity,pages=pages,summary=True)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_event_context(tags:list[str],seconds:StrictInt=60,radius_ms:StrictInt=2000,min_severity:StrictInt=0,limit:StrictInt=12)->dict:
+    """Read nearby archived samples of 1..4 approved tags for up to 24 recent events. Exact, preceding and following samples use server timestamps. No interpolation or commands."""
+    return online.event_context(tags,seconds,radius_ms,min_severity,limit)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_archive_totals(tags:list[str],seconds:StrictInt=60,max_gap_ms:StrictInt=2000,rates_per_hour:list[str]|None=None)->dict:
+    """Summarize up to six approved archives for 1..300 seconds. Time means, optional integration of hourly rates, BOOL on/off times and excluded spans. No extrapolation beyond samples."""
+    return online.archive_totals(tags,seconds,max_gap_ms,rates_per_hour or [])
+
 if __name__=="__main__":
     report_clock.serve(server)

@@ -631,31 +631,155 @@ def trend_set(tags,seconds,bins):
                     scope='Same server time interval. No interpolation. Last, min and max use explicit quality 0 only.')
     return observe(p,None,query)
 
-def alarm_history(seconds=60,limit=100,min_severity=0):
+def alarm_history(seconds=60,limit=100,min_severity=0,*,pages=1,summary=False):
+    require(1<=pages<=8 and limit*pages<=800,'invalid event page budget')
     p=profile()
     require(1<=seconds<=3600 and 1<=limit<=200 and 0<=min_severity<=65535,'invalid alarm window')
     def query(args):
         now=int(datetime.now(timezone.utc).timestamp()*1000)
         lo=now-seconds*1000
-        fields=[dict(name=n,type=t) for n,t in [('Active','BOOL'),('Message','STRING'),('Severity','INT'),
-                ('Time','DATE_AND_TIME'),('ActiveTime','DATE_AND_TIME'),('Acked','BOOL'),('UpdateType','STRING')]]
-        options=dict(fields=fields,filter='',taskId=0,path='',startTime=lo,endTime=now,
-                     inverse=True,maxRecs=limit,maxSize=262144)
+        return event_window(args,lo,now,limit,min_severity,pages,summary,'local UTC')
+    return observe(p,None,query)
+
+def event_window(args,lo,now,limit,min_severity,pages,summary,clock):
+    fields=[dict(name=n,type=t) for n,t in [('Active','BOOL'),('Message','STRING'),('Severity','INT'),
+            ('Time','DATE_AND_TIME'),('ActiveTime','DATE_AND_TIME'),('Acked','BOOL'),('UpdateType','STRING')]]
+    options=dict(fields=fields,filter='',taskId=0,path='',startTime=lo,endTime=now,
+                 inverse=True,maxRecs=limit,maxSize=262144)
+    rows=[]
+    seen=set()
+    for number in range(1,pages+1):
         data=post('GetArchivedEvents',**args,**options)
-        rows=data.get('recs',[])
-        valid(type(rows)==list and type(data.get('hasMore',False))==bool)
-        result=[]
-        for row in rows[:limit]:
-            valid(type(row)==list and len(row)==7)
-            active,msg,severity,ts,start,acked,op=row
-            valid((type(active)==bool or active is None) and (type(acked)==bool or acked is None))
-            valid(type(msg)==str and type(severity)==int and type(ts)==int and lo<=ts<=now and type(op)==int)
-            if severity<min_severity:continue
-            duration=ts-start if op==2 and type(start)==int and 0<start<=ts else None
-            result.append(dict(archived_active=active,message=msg[:256],severity=severity,
-                timestamp=instant(ts),active_since=instant(start) if start else None,acknowledged=acked,
-                event={1:'activated',2:'cleared'}.get(op,'other'),update_type=op,duration_ms=duration))
-        result.sort(key=lambda item:item['timestamp'],reverse=True)
-        return dict(start=instant(lo),end=instant(now),clock='local UTC',records=result,
-                    examined=min(len(rows),limit),possibly_more=len(rows)>limit or data.get('hasMore',False))
+        batch=data.get('recs',[])
+        valid(type(batch)==list and type(data.get('hasMore',False))==bool)
+        rows.extend(batch[:limit])
+        more=len(batch)>limit or data.get('hasMore',False)
+        if not more or number==pages or len(batch)>limit:break
+        key=data.get('continuationPoint')
+        valid(bool(batch) and type(key)==str and 0<len(key)<=1024 and key.isprintable() and key not in seen)
+        seen.add(key)
+        options['continuationPoint']=key
+    result=[]
+    for row in rows:
+        valid(type(row)==list and len(row)==7)
+        active,msg,severity,ts,start,acked,op=row
+        valid((type(active)==bool or active is None) and (type(acked)==bool or acked is None))
+        valid(type(msg)==str and type(severity)==int and type(ts)==int and lo<=ts<=now and type(op)==int)
+        if severity<min_severity:continue
+        duration=ts-start if op==2 and type(start)==int and 0<start<=ts else None
+        result.append(dict(archived_active=active,message=msg[:256],severity=severity,
+            timestamp=instant(ts),event_ms=ts,active_since=instant(start) if start else None,acknowledged=acked,
+            event={1:'activated',2:'cleared'}.get(op,'other'),update_type=op,duration_ms=duration))
+    result.sort(key=lambda item:item['timestamp'],reverse=True)
+    window=dict(start=instant(lo),end=instant(now),clock=clock,examined=len(rows),possibly_more=more)
+    if not summary:return dict(window,records=result)
+    groups={}
+    for event in result:
+        key=event['message'],event['severity']
+        bucket=groups.setdefault(key,dict(message=key[0],severity=key[1],activated=0,cleared=0,other=0,
+            latest=event['timestamp'],timed_clears=0,longest_ms=None))
+        bucket[event['event']]+=1
+        duration=event['duration_ms']
+        if duration is not None:
+            bucket['timed_clears']+=1
+            bucket['longest_ms']=max(duration,bucket['longest_ms'] or 0)
+    ranked=sorted(groups.values(),key=lambda g:(-g['activated'],-g['severity'],g['message']))
+    return dict(window,pages=number,matched=len(result),group_count=len(groups),groups=ranked[:50],
+                groups_truncated=len(groups)>50,group_by='message prefix (256 characters) and severity')
+
+def neighbors(points,time_ms,radius_ms):
+    from bisect import bisect_left,bisect_right
+    def stamp(x):return x['source_ms']
+    left=bisect_left(points,time_ms,key=stamp)
+    right=bisect_right(points,time_ms,key=stamp)
+    def sample(i):
+        if i<0 or i>=len(points):return None
+        row=points[i]
+        when=stamp(row)
+        if abs(when-time_ms)>radius_ms:return None
+        count=bisect_right(points,when,key=stamp)-bisect_left(points,when,key=stamp)
+        if count>1:return dict(offset_ms=when-time_ms,duplicates=count,usable=False)
+        return dict(offset_ms=when-time_ms,value=row['value'],quality=row['quality'],quality_code=row['quality_code'],
+                    usable=row['quality']=='good' and row['value'] is not None)
+    return dict(before=sample(left-1),exact=sample(left) if right>left else None,after=sample(right))
+
+def event_context(tags,seconds,radius_ms,min_severity,limit):
+    p=profile()
+    require(1<=len(tags)<=4 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),'select 1..4 allowed aliases')
+    require(1<=seconds<=300 and 1<=radius_ms<=30000 and 0<=min_severity<=65535 and 1<=limit<=24,'invalid event context')
+    def query(args):
+        end,info=archive_index(p,tags,args)
+        start=end-seconds*1000
+        events=event_window(args,start,end,100,min_severity,4,False,'server UTC')
+        selected=events.pop('records')
+        events.update(matched=len(selected),events_truncated=len(selected)>limit,records=selected[:limit],
+            radius_ms=radius_ms,tags={},scope='Within interval only. Nearest stored samples. No interpolation or causality.')
+        for tag,(record,meta) in info.items():
+            points=[]
+            if record['state']=='indexed' and events['records']:
+                lo=max(start,record['first_ms'],events['records'][-1]['event_ms']-radius_ms)
+                hi=min(end,record['last_ms'],events['records'][0]['event_ms']+radius_ms)
+                if lo<=hi:points,_=raw_points(args,meta,record['type'],lo,hi,True)
+            events['tags'][tag]=dict(record,examined=len(points))
+            for event in events['records']:
+                ms=event['event_ms']
+                event['window_clipped']=ms-radius_ms<start or ms+radius_ms>end
+                event.setdefault('signals',{})[tag]=neighbors(points,ms,radius_ms)
+        return events
+    return observe(p,None,query)
+
+def period_totals(points,typ,start,end,max_gap,rate):
+    from collections import Counter
+    from math import fsum
+    stamps=Counter(x['source_ms'] for x in points)
+    unknown=dict(edges=end-start,duplicates=0,invalid=0,gaps=0)
+    if points:unknown['edges']-=points[-1]['source_ms']-points[0]['source_ms']
+    good_ms=on_ms=rises=falls=0
+    terms=[]
+    for left,right in zip(points,points[1:]):
+        a,b=left['source_ms'],right['source_ms']
+        valid(start<=a<=b<=end)
+        dt=b-a
+        if not dt:continue
+        if stamps[a]>1 or stamps[b]>1:unknown['duplicates']+=dt
+        elif any(x['quality']!='good' or x['value'] is None for x in (left,right)):unknown['invalid']+=dt
+        elif dt>max_gap:unknown['gaps']+=dt
+        else:
+            good_ms+=dt
+            v,w=left['value'],right['value']
+            if typ=='BOOL':
+                if v:on_ms+=dt
+                rises+=int(not v and w)
+                falls+=int(v and not w)
+            else:terms.append((v/2+w/2)*dt)
+    valid(sum(unknown.values())+good_ms==end-start)
+    data=dict(records=len(points),covered_ms=good_ms,uncovered_ms=end-start-good_ms,excluded_ms=unknown,
+              coverage=good_ms/(end-start),complete=good_ms==end-start)
+    if typ=='BOOL':
+        data.update(on_ms=on_ms if good_ms else None,off_ms=good_ms-on_ms if good_ms else None,
+                    rising_edges=rises,falling_edges=falls)
+    else:
+        total=fsum(terms)
+        valid(isfinite(total))
+        data.update(time_mean=total/good_ms if good_ms else None)
+        if rate:data['integral_per_hour_input']=total/3600000 if good_ms else None
+    return data
+
+def archive_totals(tags,seconds,max_gap_ms,rates_per_hour):
+    p=profile()
+    require(1<=len(tags)<=6 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),'select 1..6 allowed aliases')
+    require(len(set(rates_per_hour))==len(rates_per_hour) and
+            all(t in tags and p['tags'][t][1]!='BOOL' for t in rates_per_hour),'select unique numeric rate aliases')
+    require(1<=seconds<=300 and 1<=max_gap_ms<=300000,'invalid interval or gap')
+    def query(args):
+        end,info=archive_index(p,tags,args)
+        start=end-seconds*1000
+        totals={}
+        for tag,(record,meta) in info.items():
+            points=[]
+            if record['state']=='indexed' and record['last_ms']>=start and record['first_ms']<=end:
+                points,_=raw_points(args,meta,record['type'],max(start,record['first_ms']),end,True)
+            totals[tag]=dict(record,**period_totals(points,record['type'],start,end,max_gap_ms,tag in rates_per_hour))
+        return dict(start_utc=instant(start),end_utc=instant(end),max_gap_ms=max_gap_ms,tags=totals,
+            scope='Covered intervals only. Numeric trapezoids, BOOL left hold. Rate aliases assume units per hour.')
     return observe(p,None,query)

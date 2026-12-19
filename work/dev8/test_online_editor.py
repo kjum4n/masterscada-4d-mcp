@@ -164,6 +164,31 @@ async def check(work,call):
         selected=await call('runtime_alarm_history',seconds=60,limit=50,min_severity=6)
         assert selected['records'] and all(x['message']=='Bench interlock' for x in selected['records'])
         print('Archived activations and clears',len(journal['records']),'filter verified',flush=True)
+        report=await call('runtime_alarm_summary',seconds=60,page_size=2,pages=8)
+        print('Paged event summary',report,flush=True)
+        assert report['pages']>=3 and not report['possibly_more'] and report['matched']>=len(journal['records'])
+        assert report['group_count']==2 and all(g['activated']>=1 and g['timed_clears']>=1
+            and 4000<=g['longest_ms']<=6000 for g in report['groups'])
+        limited=await call('runtime_alarm_summary',seconds=60,page_size=2,pages=1)
+        assert limited['possibly_more'] and limited['examined']==2
+        context=await call('runtime_event_context',tags=chosen,seconds=30,radius_ms=2000,min_severity=6)
+        assert context['clock']=='server UTC' and not context['possibly_more']
+        assert context['records'] and all(e['message']=='Bench interlock' for e in context['records'])
+        evidence=next(e for e in context['records'] if e['event']=='cleared')
+        for key in ['Level','Raw']:
+            signals=evidence['signals'][key]
+            assert signals['before']['usable'] and signals['after']['usable']
+            assert -2000<=signals['before']['offset_ms']<0<signals['after']['offset_ms']<=2000
+        assert not any(evidence['signals']['Frozen'].values())
+        print('PASS alarm context',evidence['signals']['Level'],flush=True)
+        totals=await call('runtime_archive_totals',tags=chosen+['Fault'],seconds=20,max_gap_ms=6500,rates_per_hour=['Raw'])
+        print('Archive totals',totals.get('tags',totals),flush=True)
+        values=totals['tags']
+        assert values['Raw']['integral_per_hour_input']>0 and 0<values['Level']['time_mean']<1200
+        assert values['Frozen']['covered_ms']==0 and values['Frozen']['on_ms'] is None
+        assert values['Fault']['on_ms']>0 and values['Fault']['off_ms']>0
+        assert all(v['covered_ms']+sum(v['excluded_ms'].values())==20000 for v in values.values())
+        print('PASS archive totals and excluded intervals',flush=True)
         stale=(await call('runtime_history_page',**args))['next_cursor']
         print('Shutdown',work.result(),flush=True)
         assert (await call('runtime_status'))['connection']=='disconnected'
