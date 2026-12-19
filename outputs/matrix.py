@@ -175,6 +175,112 @@ def rollup(rows,measures):
             for i in range(len(rows[0]['channels'][0]['buckets']))]
     return dict(values=totals,buckets=series,partial=any(c['warnings'] for r in rows for c in r['channels']))
 
+class LiveEquipment(p.Strict):
+    group:str=Field(min_length=1,max_length=32)
+    name:str=Field(min_length=1,max_length=20)
+    tags:list[str]=Field(min_length=1,max_length=4)
+
+def live_channel(alias,state,points,m,start,end,width):
+    from collections import Counter
+    stamps=Counter(x['source_ms'] for x in points)
+    data=[]
+    flags=[]
+    for x in points:
+        t=x['source_ms']
+        check(start<=t<=end,'sample outside report window')
+        if m.op!='flow' and t==end:continue
+        v=x['value']
+        value=v if (x['quality']=='good' and type(v) in (int,float) and isfinite(v)
+                    and abs(v)<=1e15 and stamps[t]==1) else None
+        if not data or data[-1][0]!=t:data.append((t,value))
+    invalid=sum(x is None for _,x in data)
+    if state!='indexed':flags.append(state)
+    if invalid:flags.append('invalid_samples')
+    if any(n>1 for n in stamps.values()):flags.append('duplicate_timestamp')
+    if m.op=='flow':
+        tick=T//1000
+        total,buckets=integrate([((t-start)*tick,x) for t,x in data],0,(end-start)*tick,width*tick,m,[])
+        if total['coverage']<1:flags.append('partial_coverage')
+    else:
+        def stat(values):
+            out=p.summary(values)
+            return dict(value=out[m.op],valid=out['valid'],decreases=out['decreases'])
+        total=stat(data)
+        series=[[] for _ in range((end-start)//width)]
+        for t,x in data:series[(t-start)//width].append((t,x))
+        buckets=[stat(values) for values in series]
+        if m.op=='counter' and total['decreases']:flags.append('counter_decrease')
+    if any(b['value'] is None for b in buckets):flags.append('empty_buckets')
+    if total['value'] is None:flags.append('unavailable')
+    return dict(alias=alias,index_state=state,records=len(points),invalid_times=invalid,
+                warnings=flags,total=total,buckets=buckets)
+
+def live_summary(rows,measures):
+    groups=OrderedDict()
+    for row in rows:
+        key=row['group'].casefold()
+        groups.setdefault(key,[]).append(row)
+    return dict(rows=rows,groups=[dict(group=items[0]['group'],**rollup(items,measures)) for items in groups.values()],
+                overall=rollup(rows,measures))
+
+def live_preview(measures,equipment,seconds,interval_seconds,output='data'):
+    check(output in ('data','xlsx','pdf','both'),'invalid report format')
+    if __package__:from . import runtime_online as api
+    else:import runtime_online as api
+    profile=api.profile()
+    check(1<=len(measures)<=4 and 1<=len(equipment)<=6,'select 1..4 measures and 1..6 rows')
+    tags=[t for r in equipment for t in r.tags]
+    check(1<=len(tags)<=6 and len(set(tags))==len(tags) and
+        all(t in profile['tags'] and profile['tags'][t][1]!='BOOL' for t in tags),'select 1..6 distinct approved numeric aliases')
+    check(1<=interval_seconds<=seconds<=300 and seconds%interval_seconds==0
+        and seconds//interval_seconds<=20,'select 1..20 equal whole-second intervals in 300 seconds')
+    table=Matrix(name='Preview',title='Preview',measures=measures,rows=[
+        Equipment(group=r.group,name=r.name,ids=[profile['tags'][t][0] for t in r.tags]) for r in equipment])
+    validate(table)
+    def query(args):
+        end,info=api.archive_index(profile,tags,args)
+        start=end-seconds*1000
+        width=interval_seconds*1000
+        rows=[]
+        for r in equipment:
+            channels=[]
+            for tag,m in zip(r.tags,measures,strict=True):
+                record,meta=info[tag]
+                points=[]
+                if record['state']=='indexed':
+                    lo,hi=max(start,record['first_ms']),min(end,record['last_ms'])
+                    if lo<=hi:points,_=api.raw_points(args,meta,record['type'],lo,hi,True)
+                channels.append(live_channel(tag,record['state'],points,m,start,end,width))
+            rows.append(dict(group=r.group,name=r.name,channels=channels,values=[c['total']['value'] for c in channels]))
+        return dict(start_utc=api.instant(start),end_utc=api.instant(end),
+                    measures=[m.model_dump(exclude_none=True) for m in measures],
+                    intervals=[dict(start_ms=t,end_ms=t+width) for t in range(start,end,width)],
+                    **live_summary(rows,measures),
+                    scope='Latest half-open intervals. Flow uses covered spans only with in-window endpoints. No skipped-region metadata. Means weighted equally by equipment. Counter differences require two valid points per cell. No Stimulsoft execution.')
+    result=api.observe(profile,None,query)
+    if output!='data' and result['connection']=='connected':
+        result['files']=inline_matrix(result,output)
+    return result
+
+def inline_matrix(result,output):
+    from base64 import b64encode
+    from datetime import timezone
+    if __package__:from . import matrix_files
+    else:import matrix_files
+    check(any(x['total']['value'] is not None for row in result['rows'] for x in row['channels']),
+          'no usable data for this period')
+    def stamp(ms):return datetime.fromtimestamp(ms/1000,timezone.utc).strftime('%H:%M:%S.%f')[:-3]
+    payload=dict(title='Сводка по оборудованию',start=result['start_utc'],end_exclusive=result['end_utc'],
+                 labels=[stamp(i['start_ms']) for i in result['intervals']],
+                 measures=result['measures'],rows=result['rows'],total=result['overall'],
+                 groups=[dict(g,name=g['group']) for g in result['groups']])
+    request=print_request(payload,output,live=True)
+    data=matrix_files.create(request)
+    check(sum(map(len,data.values()))<=524288,'inline report too large')
+    return {k:dict(size=len(raw),sha256=sha256(raw).hexdigest(),base64=b64encode(raw).decode('ascii'))
+            for k,raw in data.items()}
+
+
 def pivot(key,form):
     validate(form.table)
     a,b=p.bounds(form.period)
@@ -273,7 +379,7 @@ def test(revision,anchor,form):
                         scope='Reconstructed matrix on synthetic Examples ramps; SQLite checked after stop. No client rendering.')
 
 
-def print_request(result,format):
+def print_request(result,format,*,live=False):
     def date(s):return datetime.fromisoformat(s).strftime('%d.%m.%Y %H:%M')
     def coverage(rows):
         v=[c['total']['coverage'] for r in rows for c in r['channels'] if 'coverage' in c['total']]
@@ -305,9 +411,15 @@ def print_request(result,format):
     notes.append('Покрытие показывает минимальную долю времени с данными по расходу. Прочерк означает отсутствие расчёта.')
     partial=result['total']['partial']
     warning='Данные неполные. Итоги относятся только к подтверждённым отсчётам и интервалам.' if partial else 'Все интервалы содержат данные.'
-    source=('Учебный архив' if result['project_guid'].lower()==store.DEMO_GUID else 'Автономный архив')
-    source+=f"    /    SHA-256 {result['archive_sha256'][:12]}    /    Отчёт {result['report_id'][:12]}"
-    period=date(result['start'])+'    —    '+date(result['end_exclusive'])+'     UTC'+result['start'][-6:]+'     Конец периода исключён'
+    if live:
+        source='Изолированный Runtime    /    Предпросмотр по архивным отсчётам    /    Начало интервалов в UTC'
+        def precise(s):return datetime.fromisoformat(s).strftime('%d.%m.%Y %H:%M:%S.%f')[:-3]
+        period=precise(result['start'])+'    —    '+precise(result['end_exclusive'])+'     UTC    /    Конец исключён'
+        notes.append('Проверены только полученные записи. Сведения о пропусках регистрации архива недоступны.')
+    else:
+        source=('Учебный архив' if result['project_guid'].lower()==store.DEMO_GUID else 'Автономный архив')
+        source+=f"    /    SHA-256 {result['archive_sha256'][:12]}    /    Отчёт {result['report_id'][:12]}"
+        period=date(result['start'])+'    —    '+date(result['end_exclusive'])+'     UTC'+result['start'][-6:]+'     Конец периода исключён'
     pivots=[]
     groups=result['groups']
     for j,m in enumerate(result['measures']):

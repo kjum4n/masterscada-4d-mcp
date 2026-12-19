@@ -316,6 +316,25 @@ async def check(work,call):
         assert all(r['cells']['Fault']['origin']=='exact' and r['cells']['Raw'].get('offset_ms',0)<=0 for r in changed)
         assert any(r['cells']['Raw']['origin']=='held' for r in changed)
         print('PASS change preview',len(changed),'rows from primary BOOL, raw records',page['columns']['Raw']['records'],flush=True)
+        measures=[dict(label='Amount',unit='unit',op='flow',method='linear',per='hour',max_gap_seconds=2)]
+        fleet=[dict(group='Station',name=t,tags=[t]) for t in ['Raw','Level']]
+        matrix=await call('runtime_matrix_preview',measures=measures,equipment=fleet,seconds=20,interval_seconds=5,output='both')
+        assert len(matrix['intervals'])==4 and len(matrix['groups'])==1
+        amounts=[r['channels'][0]['total']['value'] for r in matrix['rows']]
+        assert all(v>0 for v in amounts) and abs(sum(amounts)-matrix['overall']['values'][0])<1e-8
+        assert matrix['groups'][0]['values']==matrix['overall']['values']
+        assert all(0<r['channels'][0]['total']['coverage']<1 for r in matrix['rows'])
+        import base64,hashlib
+        from openpyxl import load_workbook
+        files={k:base64.b64decode(v['base64'],validate=True) for k,v in matrix['files'].items()}
+        assert set(files)=={'xlsx','pdf'} and files['pdf'].startswith(b'%PDF-')
+        for k,raw in files.items():
+            assert len(raw)==matrix['files'][k]['size'] and hashlib.sha256(raw).hexdigest()==matrix['files'][k]['sha256']
+        book=load_workbook(io.BytesIO(files['xlsx']))
+        assert len(book.worksheets)==2 and abs(book.worksheets[0]['B8'].value-sum(amounts))<1e-8
+        assert abs(book.worksheets[1]['C9'].value-sum(amounts))<1e-8
+        print('PASS XLSX and PDF same response, totals and digests',len(files['xlsx']),len(files['pdf']),flush=True)
+        print('PASS grouped flow preview',amounts,'coverage marked partial',matrix['overall']['partial'],flush=True)
         print('PASS periodic preview',len(rows),'rows, starts',starts,'hourly rate total',amount,flush=True)
         args_fb=dict(reference='Interlock',feedback='Fault',seconds=25,max_gap_ms=6500)
         timing=await call('runtime_feedback_review',**args_fb,timeout_ms=3000)
