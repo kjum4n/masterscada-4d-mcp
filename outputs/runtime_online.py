@@ -1260,13 +1260,22 @@ class AlarmExpectation(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
     message:str=Field(min_length=1,max_length=180)
     severity:StrictInt=Field(ge=0,le=65535)
+    object_path:str|None=Field(default=None,min_length=1,max_length=512)
 
 def compare_alarms(expected,window):
     groups={}
+    scoped=any(item.object_path is not None for item in expected)
+    elsewhere=set()
+    unresolved=set()
     for item in expected:
-        groups[item.message]=dict(message=item.message,expected_severity=item.severity,activated=0,cleared=0,observed=set())
+        entry=dict(message=item.message,expected_severity=item.severity,activated=0,cleared=0,observed=set())
+        if scoped:entry['object_path']=item.object_path
+        groups[item.message,item.object_path]=entry
     for event in window['records']:
-        row=groups.get(event['message'])
+        path=event.get('object_path') if scoped else None
+        if scoped and event['event'] in ('activated','cleared'):
+            (elsewhere if path else unresolved).add(event['message'])
+        row=groups.get((event['message'],path))
         if row is None or event['event'] not in ('activated','cleared'):continue
         row[event['event']]+=1
         row['observed'].add(event['severity'])
@@ -1277,18 +1286,23 @@ def compare_alarms(expected,window):
         if len(observed)>1:row['result']='conflicting_priorities'
         elif observed and row['expected_severity']!=observed[0]:row['result']='wrong_priority'
         elif window['possibly_more']:row['result']='incomplete_window'
+        elif row['message'] in unresolved:row['result']='unresolved_object'
+        elif not observed and row['message'] in elsewhere:row['result']='other_object_only'
         elif not observed:row['result']='not_observed'
         elif not row['activated']:row['result']='clear_only'
         else:row['result']='matched'
     result={k:v for k,v in window.items() if k!='records'}
     return dict(result,passed=all(r['result']=='matched' for r in groups.values()),
-                checks=list(groups.values()),scope='Exact archive labels. Equipment identity and live state are not verified.')
+                checks=list(groups.values()),scope='Exact labels and parent paths. Source tags and current state are not verified.' if scoped else
+                'Exact archive labels. Equipment identity and live state are not verified.')
 
-def alarm_check(expected,seconds,page_size,pages):
-    require(1<=len(expected)<=32 and len({x.message.casefold() for x in expected})==len(expected)
+def alarm_check(expected,seconds,page_size,pages,end_ms=None):
+    scoped=any(x.object_path is not None for x in expected)
+    if scoped:require(all(object_filter(False,x.object_path) for x in expected),'provide object_path for every expectation')
+    require(1<=len(expected)<=32 and len({(x.message.casefold(),x.object_path) for x in expected})==len(expected)
             and all(x.message.isprintable() and x.message==x.message.strip() for x in expected),
             'select 1..32 unique plain alarm messages')
-    result=alarm_history(seconds,page_size,0,pages=pages)
+    result=alarm_history(seconds,page_size,0,pages=pages,by_object=scoped,end_ms=end_ms)
     if result.get('connection')!='connected':return result
     return compare_alarms(expected,result)
 
@@ -1516,7 +1530,8 @@ def neighbors(points,time_ms,radius_ms):
                     usable=row['quality']=='good' and row['value'] is not None)
     return dict(before=sample(left-1),exact=sample(left) if right>left else None,after=sample(right))
 
-def event_context(tags,seconds,radius_ms,min_severity,limit,end_ms=None):
+def event_context(tags,seconds,radius_ms,min_severity,limit,end_ms=None,object_path=None):
+    scoped=object_filter(False,object_path)
     p=profile()
     require(1<=len(tags)<=4 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),'select 1..4 allowed aliases')
     require(1<=seconds<=300 and 1<=radius_ms<=30000 and 0<=min_severity<=65535 and 1<=limit<=24,'invalid event context')
@@ -1524,7 +1539,7 @@ def event_context(tags,seconds,radius_ms,min_severity,limit,end_ms=None):
         now,info=archive_index(p,tags,args)
         end=archive_end(end_ms,now,seconds)
         start=end-seconds*1000
-        events=event_window(args,start,end,100,min_severity,4,False,'server UTC')
+        events=event_window(args,start,end,100,min_severity,4,False,'server UTC',scoped=scoped,object_path=object_path)
         selected=events.pop('records')
         events.update(matched=len(selected),events_truncated=len(selected)>limit,records=selected[:limit],
             radius_ms=radius_ms,tags={},scope='Within interval only. Nearest stored samples. No interpolation or causality.')

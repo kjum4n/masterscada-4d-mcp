@@ -1,0 +1,108 @@
+import sys,os,tempfile,shutil,json,asyncio
+from pathlib import Path
+if not __debug__:raise RuntimeError('Tests require assertions')
+root=Path(__file__).resolve().parents[2]
+sys.path[:0]=[str(root/'work/dev8'),str(root/'outputs')]
+import masterscada_mcp as ms
+import client
+s=ms.store
+from test_pen_editor import request
+from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
+import runtime_online as api
+import native_design as design
+
+async def test(rev,sources,signals,lab):
+    async with client.connect(profile='design') as (_,call):
+        defs=[dict(name='LevelAlarm',message='Same level',severity=8,source=i) for i in sources]
+        args=dict(expected_revision=rev,definitions=defs)
+        plan=await call('native_alarm_create_plan',**args)
+        assert plan['created_count']==2 and not plan['saved']
+        result=await call('native_alarm_create_apply',**args,plan_id=plan['plan_id'])
+        child=result['revision']
+        alarms=[r['alarm'] for r in result['results']]
+        assert result['saved'] and result['created_count']==2
+        assert len({r['owner'] for r in alarms})==2
+        assert (await call('native_alarm_bindings',expected_revision=child,ids=[r['id'] for r in alarms]))['alarms']==alarms
+        assert (await call('native_alarm_create_plan',expected_revision=child,definitions=defs))['created_count']==0
+        print('PASS identical messages on distinct parents, bindings, readback and no-op',flush=True)
+        if '--runtime' in sys.argv:
+            if os.getenv('MS4D_TRUSTED_TEST_HOST')!='1':raise RuntimeError('Trusted host opt-in required')
+            source=lab/'native'/child/'Examples'
+            with s.stage_from(source,s.digest(source)) as runtime:
+                folder=design.n.st.build(s,runtime)
+                outputs=[[x['id'],x['name'],x['type']] for x in signals]
+                version=json.loads((folder/'cfg/ProjInfo.json').read_bytes())['VersionEditsInfo']['ProjectVersion']
+                os.environ['MS4D_DIAGNOSTIC_PROFILE']=json.dumps(dict(url=api.URL,project_id=s.DEMO_GUID,
+                    version=str(version),tags={k:[i,t] for i,k,t in outputs}))
+                await inspect(folder,outputs)
+        undo=dict(expected_revision=child,target_revision=rev)
+        restore=await call('native_restore_plan',**undo)
+        assert (await call('native_restore_apply',**undo,plan_id=restore['plan_id']))['switched']
+        print('PASS restored test revision',flush=True)
+
+async def inspect(folder,outputs):
+    async with client.connect(profile='runtime') as (_,call):
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            work=worker.submit(design.n.demo_bench.run,s,folder,outputs,{'finish':[0,205]}, {},
+                               judge=lambda rows:dict(samples=len(rows)),diagnostics=True)
+            trace=folder/'bench/trace.jsonl'
+            while not trace.exists() or trace.stat().st_size<40:
+                if work.done():raise RuntimeError(work.result())
+                await asyncio.sleep(.1)
+            await asyncio.sleep(12)
+            journal=await call('runtime_alarm_journal',seconds=30,min_severity=8,by_object=True)
+            selection=dict(seconds=30,end_ms=journal['window']['end_ms'])
+            paths=sorted({r['object_path'] for r in journal['rows']})
+            assert len(paths)==2 and all(r['message']=='Same level' for r in journal['rows'])
+            assert {k.split('.')[-1] for k in paths}=={'ProcessBench','SecondBench'}
+            rules=[dict(message='Same level',severity=8,object_path=k) for k in paths]
+            checked=await call('runtime_alarm_check',expected=rules,**selection)
+            assert checked['passed'] and all(r['activated'] and r['cleared'] for r in checked['checks'])
+            missing=await call('runtime_alarm_check',expected=[dict(rules[0],object_path=paths[0]+'.Other')],**selection)
+            assert not missing['passed'] and missing['checks'][0]['result']=='other_object_only'
+            cycles=await call('runtime_alarm_cycles',by_object=True,min_severity=8,**selection)
+            paired=cycles['paired_only']
+            assert {r['object_path'] for r in cycles['cycles']}==set(paths)
+            assert paired['peak_concurrent']==2 and paired['overlap_ms']>5000
+            for path in paths:
+                view=await call('runtime_event_context',tags=['Level'],object_path=path,min_severity=8,**selection)
+                assert view['matched']>=2 and all(r['object_path']==path for r in view['records'])
+            print('PASS two owner paths, identical messages, excluded other object, overlap',paired['overlap_ms'],flush=True)
+            stopped=work.result()
+            assert stopped['stopped'] and stopped['imitation'] and not stopped['tag_writes']
+            assert (await call('runtime_status'))['connection']=='disconnected'
+            print('PASS Runtime stopped, no tag writes',flush=True)
+
+req=request()
+unit=deepcopy(req['steps'][3])
+unit['parent']=['SecondBench']
+unit['unit']['name']='SecondModel'
+device=dict(deepcopy(req['steps'][1]),name='SecondBench')
+req['steps'][5:5]=[device,unit]
+with s.editor_lock():
+    src,base=s.checked('baseline')
+    with s.stage_from(src,base['sha256']) as stage:
+        s.invoke(stage.name,'apply',req)
+        verified=s.invoke(stage.name,'verify',req)
+        assert not verified['changed']
+        sources=[next(x['id'] for x in verified['results'][i]['parameters'] if x['name']=='Mid') for i in (1,5)]
+        with tempfile.TemporaryDirectory(dir=s.lab/'jobs') as tmp:
+            dest=Path(tmp).resolve()
+            (dest/'outputs').mkdir()
+            for f in (root/'outputs').glob('*.py'):
+                assert f.resolve()==f and f.stat().st_nlink==1
+                shutil.copyfile(f,dest/'outputs'/f.name)
+            client.entry=dest/'outputs/masterscada_mcp.py'
+            lab=dest/'work/dev8/lab'
+            shutil.copytree(s.lab/'bin',lab/'bin')
+            shutil.copytree(s.lab/'Configs',lab/'Configs')
+            (lab/'user').mkdir()
+            (lab/'jobs').mkdir()
+            (lab/'current.txt').write_text('baseline')
+            rev=stage.name
+            folder=lab/'native'/rev/'Examples'
+            shutil.copytree(stage/'Examples',folder)
+            receipt=json.dumps(dict(revision=rev,files={x:s.sha(stage/'Examples'/x) for x in s.FILES},parent=None,rows=[]))
+            for name in (rev+'.json','active.json'):(lab/'native'/name).write_text(receipt)
+            asyncio.run(test(rev,sources,verified['results'][1]['parameters'],lab))

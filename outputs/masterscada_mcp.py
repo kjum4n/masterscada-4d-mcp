@@ -1610,9 +1610,9 @@ def runtime_alarm_summary(seconds:StrictInt=60,min_severity:StrictInt=0,page_siz
     return online.alarm_history(seconds,page_size,min_severity,pages=pages,summary=True,end_ms=end_ms,by_object=by_object,object_path=object_path)
 
 @server.tool(annotations=READ_ONLY)
-def runtime_event_context(tags:list[str],seconds:StrictInt=60,radius_ms:StrictInt=2000,min_severity:StrictInt=0,limit:StrictInt=12,end_ms:StrictInt|None=None)->dict:
-    """Read nearby archived samples of 1..4 approved tags for up to 24 recent events. Exact, preceding and following samples use server timestamps. No interpolation or commands. Optional end_ms pins the right edge to a past UTC epoch time in milliseconds."""
-    return online.event_context(tags,seconds,radius_ms,min_severity,limit,end_ms)
+def runtime_event_context(tags:list[str],seconds:StrictInt=60,radius_ms:StrictInt=2000,min_severity:StrictInt=0,limit:StrictInt=12,end_ms:StrictInt|None=None,object_path:str|None=None)->dict:
+    """Read nearby archived samples of 1..4 approved tags for up to 24 events. Optional object_path selects events by archived parent, without changing tag selection. Exact, preceding and following samples use server timestamps. No interpolation or commands. Optional end_ms pins the right edge to a past UTC epoch time in milliseconds."""
+    return online.event_context(tags,seconds,radius_ms,min_severity,limit,end_ms,object_path)
 
 @server.tool(annotations=READ_ONLY)
 def runtime_archive_totals(tags:list[str],seconds:StrictInt=60,max_gap_ms:StrictInt=2000,rates_per_hour:list[str]|None=None,end_ms:StrictInt|None=None)->dict:
@@ -1823,9 +1823,10 @@ def runtime_event_archive_state(seconds:StrictInt=60)->dict:
     return online.event_archive_state(seconds)
 
 @server.tool(annotations=READ_ONLY)
-def runtime_alarm_check(expected:list[online.AlarmExpectation],seconds:StrictInt=60,page_size:StrictInt=100,pages:StrictInt=4)->dict:
-    """Compare 1..32 distinct expected message/severity pairs with archived activations and clears. Missing or clipped evidence never passes. Exact labels only, no equipment identity or current state."""
-    return online.alarm_check(expected,seconds,page_size,pages)
+def runtime_alarm_check(expected:list[online.AlarmExpectation],seconds:StrictInt=60,page_size:StrictInt=100,pages:StrictInt=4,
+                        end_ms:StrictInt|None=None)->dict:
+    """Compare 1..32 distinct expected message/severity pairs with archived activations and clears. Missing or clipped evidence never passes. For repeated labels supply an exact archived object_path for every expectation. Optional end_ms pins the UTC end. No live state."""
+    return online.alarm_check(expected,seconds,page_size,pages,end_ms)
 
 @server.tool(annotations=READ_ONLY)
 def runtime_archive_check(expected:list[online.ArchiveInput],seconds:StrictInt=60,min_good:StrictInt=1,max_gap_ms:StrictInt|None=None)->dict:
