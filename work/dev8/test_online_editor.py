@@ -200,6 +200,37 @@ async def check(work,call):
         shifted=await call('runtime_trend_compare',**relation,bias=1)
         assert shifted['verdict']=='deviation' and shifted['outside']==shifted['paired']>0
         print('PASS shifted trend detected',shifted['outside'],flush=True)
+        table_args=dict(pens=[dict(tag='Raw',mode='line'),dict(tag='Level',mode='step'),dict(tag='Frozen')],
+                        seconds=20,max_gap_ms=2000,step_ms=250,limit=37)
+        page=await call('runtime_trend_table',**table_args)
+        assert page['total']==81 and 'session' not in page
+        lines=page['rows'][:]
+        while page['next_cursor']:
+            page=await call('runtime_trend_table',**table_args,cursor=page['next_cursor'])
+            assert page['offset']==len(lines)
+            lines.extend(page['rows'])
+        assert len(lines)==81 and all(b['time_ms']-a['time_ms']==250 for a,b in zip(lines,lines[1:]))
+        assert all(r['cells']['Frozen']['origin']=='missing' for r in lines)
+        for name,mode in [('Raw','line'),('Level','step')]:
+            calculated=[r['cells'][name] for r in lines if r['cells'][name]['origin']==mode]
+            assert calculated and all(x['estimated'] and 'quality' not in x for x in calculated)
+            print('Table rows',name,mode,len(calculated),'of',len(lines),flush=True)
+        exact=await call('runtime_trend_table',pens=[dict(tag='Raw'),dict(tag='Level')],seconds=20)
+        assert any(all(c['origin']=='exact' and c['usable'] for c in r['cells'].values()) for r in exact['rows'])
+        print('PASS exact table',exact['total'],'timestamps',flush=True)
+        import io,csv
+        text=''
+        key=None
+        while True:
+            page=await call('runtime_trend_table',**table_args,output='csv_ru',cursor=key)
+            assert page['header']==(key is None) and 'rows' not in page
+            text+=page['csv']
+            key=page['next_cursor']
+            if key is None:break
+        records=list(csv.DictReader(io.StringIO(text),delimiter=';'))
+        assert len(records)==len({r['time_ms'] for r in records})==81 and all(r['Frozen.value']=='' for r in records)
+        assert any(r['Raw.origin']=='line' and ',' in r['Raw.value'] for r in records)
+        print('PASS inline CSV',len(records),'rows, one header, decimal commas and missing cells',flush=True)
         health=await call('runtime_event_archive_state')
         print('Event archive health',health,flush=True)
         assert health['connection']=='connected' and health['read']=='record_observed'
@@ -301,13 +332,15 @@ async def check(work,call):
             assert row['last']['timestamp_origin']=='unverified' and len(row['scale'])+len(row['unobserved'])==8
             print('Scale',k,sorted(row['scale']),row['last']['status_encoding'],flush=True)
         stale=(await call('runtime_history_page',**args))['next_cursor']
+        stale_table=(await call('runtime_trend_table',**table_args))['next_cursor']
         print('Shutdown',work.result(),flush=True)
+        assert (await call('runtime_trend_table',**table_args,cursor=stale_table))=={'connection':'disconnected'}
         assert (await call('runtime_status'))['connection']=='disconnected'
         assert (await call('runtime_read',tags=['Level']))=={'connection':'disconnected'}
         assert (await call('runtime_task_statistics'))=={'connection':'disconnected'}
         assert (await call('runtime_trend_compare',**relation))=={'connection':'disconnected'}
         assert (await call('runtime_archive_compare',tags=['Level']))=={'connection':'disconnected'}
-        assert (await call('runtime_history_page',**args,cursor=stale))=={'connection':'disconnected'}
+        await call('runtime_history_page',**args,cursor=stale,error='expired cursor')
         print('PASS same stdio session detected stopped Runtime, no cached values')
 
 if __name__=='__main__':main()

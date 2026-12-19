@@ -1732,7 +1732,7 @@ runtime_watch runtime_alarm_trace runtime_history_page runtime_trend_review
 runtime_observation_review runtime_archive_catalog runtime_trend_set runtime_metrics
 runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archive_totals
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
-runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats""".split(),
+runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_trend_table""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
@@ -1847,6 +1847,12 @@ def runtime_alarm_repeats(interval_ms:StrictInt,min_count:StrictInt=3,seconds:St
                           min_severity:StrictInt=0,page_size:StrictInt=100,pages:StrictInt=4)->dict:
     """Find frequent archived alarm activations in rolling intervals. Group by full message and severity. Report distinct timestamps and observed clear-to-next gaps without identifying equipment or acknowledging alarms."""
     return online.alarm_history(seconds,page_size,min_severity,pages=pages,repeats=(interval_ms,min_count))
+
+@server.tool(annotations=READ_ONLY)
+def runtime_trend_table(pens:list[online.TablePen],seconds:StrictInt=60,step_ms:StrictInt=0,max_gap_ms:StrictInt=2000,
+                        limit:StrictInt=50,cursor:str|None=None,output:Literal['rows','csv','csv_ru']='rows')->dict:
+    """Page a pinned archive table for 1..6 approved tags. Use exact sample times or a fixed step in ms. Pen modes exact, step or numeric line. Estimated cells carry anchor times. CSV is returned inline, with a header only on the first page. csv_ru uses semicolons and decimal commas. Reuse the same settings with next_cursor."""
+    return online.trend_table(pens,seconds,step_ms,max_gap_ms,limit,cursor,output)
 
 if __name__=="__main__":
     main()

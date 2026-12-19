@@ -418,11 +418,14 @@ def history_page(tag,seconds=30,limit=100,cursor=None):
     p=profile()
     require(tag in p['tags'] and 1<=seconds<=300 and 1<=limit<=500,'invalid page parameters')
     spec=(tag,seconds,limit,p)
+    return snapshot_page(p,spec,limit,cursor,lambda:history(tag,seconds,limit,paged=True))
+
+def snapshot_page(p,spec,limit,cursor,fetch):
     with _window_lock:
         for key,record in list(_windows.items()):
             if record[0]<=monotonic():del _windows[key]
         if cursor is None:
-            data=history(tag,seconds,limit,paged=True)
+            data=fetch()
             if data['connection']!='connected':return data
             session=data.pop('session')
             born=monotonic()+120
@@ -829,6 +832,113 @@ def counter_review(tag,seconds,max_gap,modulus,rate):
         return dict(tag=tag,index_state=row['state'],start=instant(start),end=instant(end),
                     **counter_intervals(points,start,end,max_gap,modulus,rate))
     return observe(p,None,query)
+
+class TablePen(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    tag:str=Field(min_length=1,max_length=48)
+    mode:str=Field(default='exact',pattern='^(exact|step|line)$')
+
+def table_cells(values,times,mode,max_gap):
+    from bisect import bisect_left
+    from collections import defaultdict
+    groups=defaultdict(list)
+    for row in values:groups[row['source_ms']].append(row)
+    stamps=sorted(groups)
+    def cell(t):
+        idx=bisect_left(stamps,t)
+        if idx<len(stamps) and stamps[idx]==t:
+            if len(groups[t])!=1:return dict(origin='duplicate',value=None,count=len(groups[t]))
+            point=groups[t][0]
+            return dict(origin='exact',value=point['value'],quality=point['quality'],quality_code=point['quality_code'],
+                        usable=point['quality']=='good' and point['value'] is not None)
+        if mode=='exact' or not idx or (mode=='line' and idx==len(stamps)):
+            return dict(origin='missing',value=None)
+        anchors=[stamps[idx-1]]
+        if mode=='line':anchors.append(stamps[idx])
+        if any(len(groups[s])!=1 for s in anchors):return dict(origin='duplicate_anchor',value=None)
+        rows=[groups[s][0] for s in anchors]
+        if any(r['quality']!='good' or r['value'] is None for r in rows):
+            return dict(origin='invalid_anchor',value=None)
+        if max(t,anchors[-1])-anchors[0]>max_gap:return dict(origin='gap',value=None)
+        v=rows[0]['value']
+        if mode=='line':
+            ratio=(t-anchors[0])/(anchors[1]-anchors[0])
+            v=(1-ratio)*v+ratio*rows[1]['value']
+            if not isfinite(v):return dict(origin='overflow',value=None)
+        return dict(origin=mode,value=v,anchor_ms=anchors,estimated=True)
+    return [cell(t) for t in times]
+
+def table_rows(pens,points,start,end,step,max_gap):
+    if step:
+        times=range(start,end+1,step)
+    else:times=sorted({row['source_ms'] for series in points.values() for row in series})
+    if len(times)>2048:raise Fault('archive_too_dense')
+    rows=[dict(time_ms=t,utc=instant(t),cells={}) for t in times]
+    for pen in pens:
+        cells=table_cells(points[pen.tag],times,pen.mode,max_gap)
+        for row,cell in zip(rows,cells):row['cells'][pen.tag]=cell
+    return rows
+
+def table_csv(tags,rows,header,localized):
+    import csv,io
+    # Headers use only validated aliases. No free-form descriptions or messages are exported.
+    valid(all(re.fullmatch('[A-Za-z][A-Za-z0-9_]{0,47}',name) for name in tags))
+    buf=io.StringIO(newline='')
+    writer=csv.writer(buf,delimiter=';' if localized else ',',lineterminator='\r\n')
+    fields=('value','origin','quality','quality_code','usable','anchor_before_ms','anchor_after_ms')
+    if header:writer.writerow(['utc','time_ms']+[t+'.'+key for t in tags for key in fields])
+    for row in rows:
+        line=[instant(row['time_ms']),row['time_ms']]
+        for t in tags:
+            cell=row['cells'][t]
+            value=cell['value']
+            if type(value)==bool:value=int(value)
+            valid(value is None or type(value) in (int,float) and isfinite(value))
+            if localized and type(value)==float:value=str(value).replace('.',',')
+            stamps=cell.get('anchor_ms',[])
+            line.extend((value,cell['origin'],cell.get('quality'),cell.get('quality_code'),
+                         int(cell['usable']) if 'usable' in cell else None,
+                         stamps[0] if stamps else None,stamps[1] if len(stamps)>1 else None))
+        writer.writerow(line)
+    return buf.getvalue()
+
+def trend_table(pens,seconds,step_ms,max_gap_ms,limit,cursor,output='rows'):
+    require(output in ('rows','csv','csv_ru'),'invalid table format')
+    p=profile()
+    tags=[pen.tag for pen in pens]
+    require(1<=len(tags)<=6 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),
+            'select 1..6 distinct approved tags')
+    require(all(pen.mode!='line' or p['tags'][pen.tag][1]!='BOOL' for pen in pens),'cannot interpolate BOOL')
+    require(1<=seconds<=300 and 1<=limit<=100 and 1<=max_gap_ms<=300000,'invalid table limits')
+    require(step_ms==0 or 1<=step_ms<=seconds*1000 and seconds*1000//step_ms<2048,'invalid step or too many table rows')
+    spec=('table',tuple((x.tag,x.mode) for x in pens),seconds,step_ms,max_gap_ms,limit,output,p)
+    def query(args):
+        end,info=archive_index(p,tags,args)
+        start=end-seconds*1000
+        series={}
+        metadata={}
+        for pen in pens:
+            record,meta=info[pen.tag]
+            points=[]
+            if record['state']=='indexed':
+                lo,hi=max(start,record['first_ms']),min(end,record['last_ms'])
+                if lo<=hi:points,_=raw_points(args,meta,record['type'],lo,hi,True)
+            series[pen.tag]=points
+            metadata[pen.tag]=dict(mode=pen.mode,state=record['state'],records=len(points),type=record['type'])
+        rows=table_rows(pens,series,start,end,step_ms,max_gap_ms)
+        return dict(start_utc=instant(start),end_utc=instant(end),pens=metadata,samples=rows,session=state(p),
+                    step_ms=step_ms,max_gap_ms=max_gap_ms,
+                    scope='Step and line cells are estimates from in-window samples. Only exact cells carry source quality.')
+    data=snapshot_page(p,spec,limit,cursor,lambda:observe(p,None,query))
+    if 'samples' in data:
+        data['output']=output
+        page=data.pop('samples')
+        data['page_rows']=len(page)
+        if output=='rows':data['rows']=page
+        else:
+            header=data['offset']==0
+            data.update(csv=table_csv(tags,page,header,output=='csv_ru'),header=header)
+    return data
 
 class NumericCondition(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True,allow_inf_nan=False)
