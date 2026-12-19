@@ -65,6 +65,38 @@ async def test(root):
             await journal(archive_sha256='wrong',error='archive changed')
             await journal(selection=dict(stop_ms=4),error='supply both')
             await journal(selection=dict(item_ids=[1,1]),error='distinct positive')
+            other=folder/'values.db'
+            with closing(sqlite3.connect(other)) as db:
+                db.executescript("""create table sys_props(name,value);
+                insert into sys_props values('SchemeVersion','6'),('ProjectID2','fixture');
+                create table items(id,itemid,name,first_time,last_time);
+                insert into items values(1,23,'Gauge',null,null),(2,27,'Pump',null,null);
+                create table data_raw(archive_itemid,layer,source_time,value,status_code);
+                create table skipped_data_regions(archive_itemid,layer,t_start,t_end);""")
+                for when,status in [(9999,0),(10000,0),(10001,0),(10001,1),(14000,0x00A80000)]:
+                    db.execute('insert into data_raw values(1,0,?,34,?)',(origin+when,status))
+                db.execute('insert into data_raw values(2,0,?,0,0)',(origin+9998,))
+                db.execute('insert into skipped_data_regions values(2,0,?,?)',(origin+9999,origin+10000))
+                db.commit()
+            args=dict(events='events',events_sha256=pin,data='values',record_ids=[1,3],archive_ids=[1,2],radius_ms=1,
+                      data_sha256=(await call('archive_items',archive='values'))['archive_sha256'])
+            async def context(**kw):
+                return await call('archive_event_context',**dict(args,**kw))
+            first,second=(await context())['records']
+            x,y=first['signals']
+            assert x['before']['offset_ms']==-0.0001 and x['exact']['usable'] and x['exact']['offset_ms']==0
+            assert x['after']['duplicate'] and not x['after']['usable'] and x['after']['value'] is None
+            assert y['before']['skipped'] and not y['before']['usable'] and y['after'] is None
+            assert second['signals'][0]['exact']['duplicate'] and second['signals'][0]['after']['shutdown']
+            await context(archive_ids=[1,1],error='distinct')
+            await context(record_ids=[42],error='unknown or duplicate')
+            await context(events_sha256='bad',error='event archive changed')
+            await context(data_sha256='bad',error='data archive changed')
+            with closing(sqlite3.connect(other)) as db:
+                db.execute("update sys_props set value='other' where name='ProjectID2'")
+                db.commit()
+            new=(await call('archive_items',archive='values'))['archive_sha256']
+            await context(data_sha256=new,error='different archive projects')
             path.with_suffix('.db-wal').touch()
             await journal(error='closed standalone')
 with tempfile.TemporaryDirectory() as tmp:asyncio.run(test(Path(tmp).resolve()))

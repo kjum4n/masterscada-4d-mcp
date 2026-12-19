@@ -1,4 +1,5 @@
 """Read only an independent schema-14 event snapshot. Never request operator metadata."""
+from math import isfinite
 from pydantic import Field,StrictInt
 if __package__:from . import periods as p
 else:import periods as p
@@ -76,6 +77,60 @@ def journal(key,selection=None,event='any',archive_sha256=None,offset=0,limit=50
     result=p.archive_read(p.archive_file(key),read,events=True)
     check(archive_sha256 is None or archive_sha256==result['archive_sha256'],'event archive changed')
     return result
+
+def read_neighbor(db,key,t,radius,position):
+    # Include ties, but never select one of two samples at the same instant.
+    low,high,order={'before':(t-radius,t-1,'desc'),'exact':(t,t,'asc'),'after':(t+1,t+radius,'asc')}[position]
+    found=db.execute("""select source_time,value,status_code from data_raw
+        where layer=0 and archive_itemid=? and source_time between ? and ? order by source_time """+
+        order+' limit 2',(key,low,high)).fetchall()
+    if not found:return None
+    when,x,code=found[0]
+    check(type(when) is int and low<=when<=high,'invalid sample time')
+    skipped=bool(db.execute("""select 1 from skipped_data_regions where archive_itemid=? and layer=0
+                            and t_start<=? and t_end>=? limit 1""",(key,max(when,t),min(when,t))).fetchone())
+    duplicate=len(found)>1 and found[1][0]==when
+    if duplicate:x=code=None
+    valid=type(x) in (float,int) and isfinite(x)
+    if type(code) is not int:code=None
+    return dict(offset_ms=(when-t)/10000,value=x if valid else None,quality_code=code,
+                duplicate=duplicate,skipped=skipped,shutdown=code==0x00A80000,
+                usable=valid and code==0 and not skipped and not duplicate)
+
+def context(events_key,events_sha256,records,data_key,data_sha256,ids,radius_ms):
+    for keys in (records,ids):
+        check(1<=len(keys)<=8 and len(set(keys))==len(keys) and all(0<x<2**63 for x in keys),'select 1..8 distinct positive IDs')
+    check(1<=radius_ms<=600000 and events_key.casefold()!=data_key.casefold(),'invalid snapshot pair or radius')
+    def selected(db):
+        result=[]
+        for rid in records:
+            rows=db.execute('select Time,UpdateType,ArchiveAlarmId from events_recs where RecId=? limit 2',(rid,)).fetchall()
+            check(len(rows)==1,'unknown or duplicate event record')
+            t,op,alarm=rows[0]
+            check(all(type(x) is int for x in (t,op,alarm)) and t>=ORIGIN,'invalid event metadata')
+            gap=bool(db.execute('select 1 from skipped_events_intervals where t_begin<=? and t_end>=? limit 1',(t,t)).fetchone())
+            result.append((rid,t,op,alarm,gap))
+        return dict(selected=result)
+    event=p.archive_read(p.archive_file(events_key),selected,events=True)
+    check(event['archive_sha256']==events_sha256,'event archive changed')
+    def read(db):
+        for key in ids:
+            check(len(db.execute('select id from items where id=? limit 2',(key,)).fetchall())==1,
+                  'unknown or duplicate archive ID')
+        result=[]
+        for rid,t,op,alarm,gap in event['selected']:
+            series=[]
+            for key in ids:
+                values={k:read_neighbor(db,key,t,radius_ms*10000,k) for k in ('before','exact','after')}
+                series.append(dict(archive_id=key,**values))
+            result.append(dict(record_id=rid,archive_alarm=alarm,timestamp=utc(t),event_ms=millis(t),
+                               update_type=op,event_in_skipped_interval=gap,signals=series))
+        return dict(records=result)
+    data=p.archive_read(p.archive_file(data_key),read)
+    check(data['archive_sha256']==data_sha256,'data archive changed')
+    check(str(event['project_guid']).lower()==str(data['project_guid']).lower(),'different archive projects')
+    return dict(data,event_archive_sha256=events_sha256,radius_ms=radius_ms,
+                scope='Exact tick offsets without interpolation. Matching project identifiers do not prove a common run or causality.')
 
 def pair(rows,skipped):
     buckets={}

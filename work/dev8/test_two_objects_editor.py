@@ -38,8 +38,20 @@ async def test(rev,sources,signals,lab):
                 await inspect(folder,outputs)
                 (lab/'archives').mkdir(exist_ok=True)
                 shutil.copyfile(s.local(folder/'bench/EventsData.db'),lab/'archives/events.db')
+                shutil.copyfile(s.local(folder/'bench/data.db'),lab/'archives/values.db')
                 async with client.connect(profile='review') as (_,read):
-                    await closed_events(read,[r['id'] for r in alarms])
+                    pin,cycles=await closed_events(read,[r['id'] for r in alarms])
+                    index=await read('archive_items',archive='values')
+                    level=next(r['id'] for r in signals if r['name']=='Level')
+                    key=next(r['archive_id'] for r in index['items'] if r['parameter']==level)
+                    events=[c['clear_id'] for c in cycles['cycles'][:4]]
+                    context=await read('archive_event_context',events='events',events_sha256=pin['archive_sha256'],
+                                       record_ids=events,data='values',data_sha256=index['archive_sha256'],archive_ids=[key])
+                    assert [r['record_id'] for r in context['records']]==events
+                    spans=[r['signals'][0] for r in context['records']]
+                    assert all(r['before'] and r['before']['usable'] and r['before']['offset_ms']<0 for r in spans),spans
+                    assert all(r['after'] and r['after']['usable'] and r['after']['offset_ms']>0 for r in spans),spans
+                    print('PASS before and after event, closed pair',[(r['before']['offset_ms'],r['after']['offset_ms']) for r in spans],flush=True)
         undo=dict(expected_revision=child,target_revision=rev)
         restore=await call('native_restore_plan',**undo)
         assert (await call('native_restore_apply',**undo,plan_id=restore['plan_id']))['switched']
@@ -59,6 +71,8 @@ async def closed_events(read,ids):
     pairs=await read('archive_event_cycles',**pin)
     assert pairs['paired_count']>=4 and pairs['peak_concurrent']==2 and pairs['overlap_ms']>5000
     print('PASS closed schema-14 events',len(rows),pairs['paired_count'],pairs['overlap_ms'],flush=True)
+
+    return pin,pairs
 
 async def inspect(folder,outputs):
     async with client.connect(profile='runtime') as (_,call):
