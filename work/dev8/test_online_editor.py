@@ -303,6 +303,25 @@ async def check(work,call):
             assert -2000<=signals['before']['offset_ms']<0<signals['after']['offset_ms']<=2000
         assert not any(evidence['signals']['Frozen'].values())
         print('PASS alarm context',evidence['signals']['Level'],flush=True)
+        fixed=evidence['review_window']
+        stamp=evidence['event_ms']
+        assert fixed==dict(seconds=4,end_ms=stamp+2000)
+        matched=await call('runtime_alarm_journal',event='cleared',min_severity=6,**fixed)
+        assert [e['event_ms'] for e in matched['rows']]==[stamp]
+        repeated=await call('runtime_event_context',tags=['Level','Raw'],radius_ms=2000,min_severity=6,**fixed)
+        assert repeated['records'][0]['event_ms']==stamp
+        view=dict(pens=[dict(tag=k) for k in ['Level','Raw']],**fixed)
+        table=await call('runtime_trend_table',**view)
+        assert table['rows'] and not table['next_cursor'] and table['start_ms']==stamp-2000
+        by_time={row['time_ms']:row['cells'] for row in table['rows']}
+        for tag in ['Level','Raw']:
+            for slot,point in evidence['signals'][tag].items():
+                if not point:continue
+                cell=by_time[stamp+point['offset_ms']][tag]
+                assert cell['origin']=='exact' and cell['value']==point['value']
+                assert cell['quality_code']==point['quality_code']
+        assert (await call('runtime_trend_table',**view))['rows']==table['rows']
+        print('PASS event replay, one clear, repeatable trend',len(by_time),'rows, exact value and quality',flush=True)
         totals=await call('runtime_archive_totals',tags=chosen+['Fault'],seconds=20,max_gap_ms=6500,rates_per_hour=['Raw'])
         print('Archive totals',totals.get('tags',totals),flush=True)
         values=totals['tags']

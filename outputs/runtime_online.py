@@ -972,7 +972,12 @@ def table_csv(tags,rows,header,localized):
         writer.writerow(line)
     return buf.getvalue()
 
-def trend_table(pens,seconds,step_ms,max_gap_ms,limit,cursor,output='rows'):
+def archive_end(end_ms,now,seconds):
+    if end_ms is None:return now
+    require(type(end_ms)==int and seconds*1000<end_ms<=now,'end_ms must be a past UTC millisecond timestamp with a valid start')
+    return end_ms
+
+def trend_table(pens,seconds,step_ms,max_gap_ms,limit,cursor,output='rows',end_ms=None):
     require(output in ('rows','csv','csv_ru'),'invalid table format')
     p=profile()
     tags=[pen.tag for pen in pens]
@@ -981,9 +986,10 @@ def trend_table(pens,seconds,step_ms,max_gap_ms,limit,cursor,output='rows'):
     require(all(pen.mode!='line' or p['tags'][pen.tag][1]!='BOOL' for pen in pens),'cannot interpolate BOOL')
     require(1<=seconds<=300 and 1<=limit<=100 and 1<=max_gap_ms<=300000,'invalid table limits')
     require(step_ms==0 or 1<=step_ms<=seconds*1000 and seconds*1000//step_ms<2048,'invalid step or too many table rows')
-    spec=('table',tuple((x.tag,x.mode) for x in pens),seconds,step_ms,max_gap_ms,limit,output,p)
+    spec=('table',tuple((x.tag,x.mode) for x in pens),seconds,step_ms,max_gap_ms,limit,output,end_ms,p)
     def query(args):
-        end,info=archive_index(p,tags,args)
+        now,info=archive_index(p,tags,args)
+        end=archive_end(end_ms,now,seconds)
         start=end-seconds*1000
         series={}
         metadata={}
@@ -996,7 +1002,7 @@ def trend_table(pens,seconds,step_ms,max_gap_ms,limit,cursor,output='rows'):
             series[pen.tag]=points
             metadata[pen.tag]=dict(mode=pen.mode,state=record['state'],records=len(points),type=record['type'])
         rows=table_rows(pens,series,start,end,step_ms,max_gap_ms)
-        return dict(start_utc=instant(start),end_utc=instant(end),pens=metadata,samples=rows,session=state(p),
+        return dict(start_ms=start,end_ms=end,start_utc=instant(start),end_utc=instant(end),pens=metadata,samples=rows,session=state(p),
                     step_ms=step_ms,max_gap_ms=max_gap_ms,
                     scope='Step and line cells are estimates from in-window samples. Only exact cells carry source quality.')
     data=snapshot_page(p,spec,limit,cursor,lambda:observe(p,None,query))
@@ -1378,15 +1384,15 @@ def journal_csv(rows,header,localized):
     return buf.getvalue()
 
 def alarm_journal(seconds=60,contains='',min_severity=0,max_severity=65535,event='any',
-                  acknowledged=None,limit=50,cursor=None,output='rows'):
+                  acknowledged=None,limit=50,cursor=None,output='rows',end_ms=None):
     require(1<=seconds<=3600 and 1<=limit<=100 and 0<=min_severity<=max_severity<=65535,'invalid journal limits')
     require(len(contains)<=128 and contains.isprintable() and contains==contains.strip(),'invalid journal text')
     require(output in ('rows','csv','csv_ru') and event in ('any','activated','cleared','other'),'invalid journal options')
     p=profile()
-    spec=('journal',seconds,contains,min_severity,max_severity,event,acknowledged,limit,output,p)
+    spec=('journal',seconds,contains,min_severity,max_severity,event,acknowledged,limit,output,end_ms,p)
     needle=contains.casefold()
     def query(args):
-        end=int(datetime.now(timezone.utc).timestamp()*1000)
+        end=archive_end(end_ms,int(datetime.now(timezone.utc).timestamp()*1000),seconds)
         raw=event_window(args,end-seconds*1000,end,100,min_severity,8,False,'local UTC',journal=True)
         rows=[]
         for row in raw.pop('records'):
@@ -1394,7 +1400,7 @@ def alarm_journal(seconds=60,contains='',min_severity=0,max_severity=65535,event
             if acknowledged is not None and row['acknowledged'] is not acknowledged:continue
             if needle not in row['message'].casefold():continue
             rows.append(dict(row,message=row['message'][:512],message_truncated=len(row['message'])>512))
-        return dict(window=raw,samples=rows,session=state(p))
+        return dict(window=dict(raw,start_ms=end-seconds*1000,end_ms=end),samples=rows,session=state(p))
     data=snapshot_page(p,spec,limit,cursor,lambda:observe(p,None,query))
     if 'samples' in data:
         rows=data.pop('samples')
@@ -1469,17 +1475,26 @@ def neighbors(points,time_ms,radius_ms):
                     usable=row['quality']=='good' and row['value'] is not None)
     return dict(before=sample(left-1),exact=sample(left) if right>left else None,after=sample(right))
 
-def event_context(tags,seconds,radius_ms,min_severity,limit):
+def event_context(tags,seconds,radius_ms,min_severity,limit,end_ms=None):
     p=profile()
     require(1<=len(tags)<=4 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),'select 1..4 allowed aliases')
     require(1<=seconds<=300 and 1<=radius_ms<=30000 and 0<=min_severity<=65535 and 1<=limit<=24,'invalid event context')
     def query(args):
-        end,info=archive_index(p,tags,args)
+        now,info=archive_index(p,tags,args)
+        end=archive_end(end_ms,now,seconds)
         start=end-seconds*1000
         events=event_window(args,start,end,100,min_severity,4,False,'server UTC')
         selected=events.pop('records')
         events.update(matched=len(selected),events_truncated=len(selected)>limit,records=selected[:limit],
             radius_ms=radius_ms,tags={},scope='Within interval only. Nearest stored samples. No interpolation or causality.')
+        events.update(start_ms=start,end_ms=end)
+        for event in events['records']:
+            ms=event['event_ms']
+            event['window_clipped']=ms-radius_ms<start or ms+radius_ms>end
+            span=(radius_ms*2+999)//1000
+            stop=min(end,max(ms+radius_ms,start+span*1000))
+            if not event['window_clipped']:
+                event['review_window']=dict(seconds=span,end_ms=stop)
         for tag,(record,meta) in info.items():
             points=[]
             if record['state']=='indexed' and events['records']:
@@ -1489,7 +1504,6 @@ def event_context(tags,seconds,radius_ms,min_severity,limit):
             events['tags'][tag]=dict(record,examined=len(points))
             for event in events['records']:
                 ms=event['event_ms']
-                event['window_clipped']=ms-radius_ms<start or ms+radius_ms>end
                 event.setdefault('signals',{})[tag]=neighbors(points,ms,radius_ms)
         return events
     return observe(p,None,query)

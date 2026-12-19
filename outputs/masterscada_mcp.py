@@ -1609,9 +1609,9 @@ def runtime_alarm_summary(seconds:StrictInt=60,min_severity:StrictInt=0,page_siz
     return online.alarm_history(seconds,page_size,min_severity,pages=pages,summary=True)
 
 @server.tool(annotations=READ_ONLY)
-def runtime_event_context(tags:list[str],seconds:StrictInt=60,radius_ms:StrictInt=2000,min_severity:StrictInt=0,limit:StrictInt=12)->dict:
-    """Read nearby archived samples of 1..4 approved tags for up to 24 recent events. Exact, preceding and following samples use server timestamps. No interpolation or commands."""
-    return online.event_context(tags,seconds,radius_ms,min_severity,limit)
+def runtime_event_context(tags:list[str],seconds:StrictInt=60,radius_ms:StrictInt=2000,min_severity:StrictInt=0,limit:StrictInt=12,end_ms:StrictInt|None=None)->dict:
+    """Read nearby archived samples of 1..4 approved tags for up to 24 recent events. Exact, preceding and following samples use server timestamps. No interpolation or commands. Optional end_ms pins the right edge to a past UTC epoch time in milliseconds."""
+    return online.event_context(tags,seconds,radius_ms,min_severity,limit,end_ms)
 
 @server.tool(annotations=READ_ONLY)
 def runtime_archive_totals(tags:list[str],seconds:StrictInt=60,max_gap_ms:StrictInt=2000,rates_per_hour:list[str]|None=None)->dict:
@@ -1901,9 +1901,9 @@ def runtime_alarm_repeats(interval_ms:StrictInt,min_count:StrictInt=3,seconds:St
 
 @server.tool(annotations=READ_ONLY)
 def runtime_trend_table(pens:list[online.TablePen],seconds:StrictInt=60,step_ms:StrictInt=0,max_gap_ms:StrictInt=2000,
-                        limit:StrictInt=50,cursor:str|None=None,output:Literal['rows','csv','csv_ru']='rows')->dict:
-    """Page a pinned archive table for 1..6 approved tags. Use exact sample times or a fixed step in ms. Pen modes exact, step or numeric line. Estimated cells carry anchor times. CSV is returned inline, with a header only on the first page. csv_ru uses semicolons and decimal commas. Reuse the same settings with next_cursor."""
-    return online.trend_table(pens,seconds,step_ms,max_gap_ms,limit,cursor,output)
+                        limit:StrictInt=50,cursor:str|None=None,output:Literal['rows','csv','csv_ru']='rows',end_ms:StrictInt|None=None)->dict:
+    """Page a pinned archive table for 1..6 approved tags. Use exact sample times or a fixed step in ms. Pen modes exact, step or numeric line. Estimated cells carry anchor times. CSV is returned inline, with a header only on the first page. csv_ru uses semicolons and decimal commas. Reuse the same settings with next_cursor. Optional end_ms pins the right edge to a past UTC epoch time in milliseconds."""
+    return online.trend_table(pens,seconds,step_ms,max_gap_ms,limit,cursor,output,end_ms)
 
 @server.tool(annotations=READ_ONLY)
 def native_pen_theme(expected_revision:str,trend:StrictInt,bindings:list[pen_preview.PenRole],
@@ -1975,9 +1975,9 @@ def native_instance_settings_preview(expected_revision:str,template_id:StrictInt
 @server.tool(annotations=READ_ONLY)
 def runtime_alarm_journal(seconds:StrictInt=60,contains:str='',min_severity:StrictInt=0,max_severity:StrictInt=65535,
                           event:Literal['any','activated','cleared','other']='any',acknowledged:StrictBool|None=None,
-                          limit:StrictInt=50,cursor:str|None=None,output:Literal['rows','csv','csv_ru']='rows')->dict:
-    """Page archived transitions, newest first, from up to 800 recent records on the pinned Runtime. Literal case-insensitive text, inclusive severity and recorded acknowledgement filters are local. Check window.possibly_more even on the last page. No acknowledgements are sent."""
-    return online.alarm_journal(seconds,contains,min_severity,max_severity,event,acknowledged,limit,cursor,output)
+                          limit:StrictInt=50,cursor:str|None=None,output:Literal['rows','csv','csv_ru']='rows',end_ms:StrictInt|None=None)->dict:
+    """Page archived transitions, newest first, from up to 800 recent records on the pinned Runtime. Literal case-insensitive text, inclusive severity and recorded acknowledgement filters are local. Check window.possibly_more even on the last page. No acknowledgements are sent. Optional end_ms pins the right edge to a past UTC epoch time in milliseconds."""
+    return online.alarm_journal(seconds,contains,min_severity,max_severity,event,acknowledged,limit,cursor,output,end_ms)
 
 @server.tool(annotations=READ_ONLY)
 def native_journal_review(expected_revision:str,ids:list[StrictInt],expected_mode:Literal['any','archive','current']='any')->dict:
