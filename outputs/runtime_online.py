@@ -880,6 +880,76 @@ def filter_preview(signal,conditions,seconds):
                     **select_numeric(points,conditions))
     return observe(p,None,query)
 
+def paired_trends(reference,measured,gain,bias,tolerance,minimum):
+    from collections import Counter,defaultdict
+    from decimal import Decimal,localcontext
+    groups=defaultdict(lambda:[[],[]])
+    for side,points in enumerate((reference,measured)):
+        for row in points:groups[row['source_ms']][side].append(row)
+    skipped=Counter()
+    pairs=outside=0
+    peak=first=last=None
+    examples=[]
+    with localcontext() as ctx:
+        ctx.prec=96
+        factor,zero,band=[Decimal(str(x)) for x in (gain,bias,tolerance)]
+        for stamp,(left,right) in sorted(groups.items()):
+            if len(left)>1 or len(right)>1:
+                skipped['duplicate']+=1
+                continue
+            if not left or not right:
+                skipped['missing_reference' if not left else 'missing_measured']+=1
+                continue
+            x,y=left[0],right[0]
+            if any(r['quality']!='good' or r['value'] is None for r in (x,y)):
+                skipped['invalid_sample']+=1
+                continue
+            if any(abs(r['value'])>1e30 or 0<abs(r['value'])<1e-15 for r in (x,y)):
+                skipped['outside_numeric_range']+=1
+                continue
+            expected=Decimal(str(x['value']))*factor+zero
+            residual=Decimal(str(y['value']))-expected
+            pairs+=1
+            if first is None:first=stamp
+            last=stamp
+            if peak is None or abs(residual)>peak:peak=abs(residual)
+            if abs(residual)>band:
+                outside+=1
+                if len(examples)<10:
+                    examples.append(dict(source_ms=stamp,reference=x['value'],measured=y['value'],
+                                         expected=float(expected),residual=float(residual)))
+    verdict='deviation' if outside else 'insufficient_pairs' if pairs<minimum else 'within_tolerance'
+    return dict(verdict=verdict,paired=pairs,outside=outside,minimum_met=pairs>=minimum,
+                first_pair_ms=first,last_pair_ms=last,peak_absolute_error=None if peak is None else float(peak),
+                skipped_timestamps=dict(skipped),timestamps=len(groups),examples=examples,more=outside>len(examples))
+
+def trend_compare(reference,measured,gain,bias,tolerance,seconds,minimum):
+    p=profile()
+    tags=[reference,measured]
+    require(reference!=measured and all(t in p['tags'] and p['tags'][t][1]!='BOOL' for t in tags),
+            'select two distinct approved numeric tags')
+    require(1<=seconds<=300 and 1<=minimum<=1000,'invalid comparison interval or minimum pair count')
+    require(all(type(x) in (int,float) and (x==0 or 1e-12<=abs(x)<=1e12) for x in (gain,bias,tolerance))
+            and gain!=0 and tolerance>=0,'invalid gain, offset or absolute tolerance')
+    def query(args):
+        end,info=archive_index(p,tags,args)
+        start=end-seconds*1000
+        rows=[]
+        metadata={}
+        for name in tags:
+            record,meta=info[name]
+            points=[]
+            if record['state']=='indexed':
+                lo,hi=max(start,record['first_ms']),min(end,record['last_ms'])
+                if lo<=hi:points,_=raw_points(args,meta,record['type'],lo,hi,True)
+            rows.append(points)
+            metadata[name]=dict(state=record['state'],records=len(points))
+        return dict(start=instant(start),end=instant(end),tags=metadata,reference=reference,measured=measured,
+                    gain=gain,bias=bias,absolute_tolerance=tolerance,min_pairs=minimum,
+                    **paired_trends(*rows,gain,bias,tolerance,minimum),
+                    scope='Only unique good pairs at identical source timestamps. No interpolation or claim of continuous coverage.')
+    return observe(p,None,query)
+
 def trend_set(tags,seconds,bins):
     p=profile()
     require(1<=len(tags)<=6 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),'select 1..6 allowed aliases')
@@ -912,14 +982,17 @@ def trend_set(tags,seconds,bins):
                     scope='Same server time interval. No interpolation. Last, min and max use explicit quality 0 only.')
     return observe(p,None,query)
 
-def alarm_history(seconds=60,limit=100,min_severity=0,*,pages=1,summary=False,cycles=False):
+def alarm_history(seconds=60,limit=100,min_severity=0,*,pages=1,summary=False,cycles=False,repeats=None):
     require(1<=pages<=8 and limit*pages<=800,'invalid event page budget')
+    if repeats is not None:
+        interval,count=repeats
+        require(1<=interval<=seconds*1000 and 2<=count<=pages*limit,'invalid repeat interval or threshold')
     p=profile()
     require(1<=seconds<=3600 and 1<=limit<=200 and 0<=min_severity<=65535,'invalid alarm window')
     def query(args):
         now=int(datetime.now(timezone.utc).timestamp()*1000)
         lo=now-seconds*1000
-        return event_window(args,lo,now,limit,min_severity,pages,summary,'local UTC',cycles=cycles)
+        return event_window(args,lo,now,limit,min_severity,pages,summary,'local UTC',cycles=cycles,repeats=repeats)
     return observe(p,None,query)
 
 def archive_health(data):
@@ -1062,7 +1135,54 @@ def alarm_cycles(rows,window,pages):
                          cumulative_ms=sum(r['duration_ms'] for r in cycles)),
         partial=window['possibly_more'] or bool(sum(issues.values())-issues['other']))
 
-def event_window(args,lo,now,limit,min_severity,pages,summary,clock,*,cycles=False):
+def alarm_repeats(rows,window,pages,interval_ms,min_count):
+    from collections import defaultdict
+    groups=defaultdict(list)
+    ignored=0
+    for row in rows:
+        if row['event']=='other' or not row['message'].strip():
+            ignored+=1
+            continue
+        groups[row['message'],row['severity']].append(row)
+    results=[]
+    for (label,severity),items in groups.items():
+        activations=defaultdict(list)
+        clears=defaultdict(list)
+        for r in items:
+            if r['event']=='activated':activations[r['event_ms']].append(r)
+            else:clears[r['active_since']].append(r)
+        times=sorted(activations)
+        left=peak=ambiguous=gaps=0
+        first=last=shortest=None
+        for i,t in enumerate(times):
+            while t-times[left]>interval_ms:left+=1
+            if i-left+1>peak:
+                peak=i-left+1
+                first=times[left]
+                last=t
+            bucket=activations[t]
+            if len(bucket)!=1 or bucket[0]['active_since'] not in (None,bucket[0]['timestamp']):ambiguous+=1
+            if not i:continue
+            previous=activations[times[i-1]]
+            end=clears.get(previous[0]['timestamp'],[])
+            if len(previous)!=1 or len(bucket)!=1 or len(end)!=1:continue
+            if any(x['active_since'] not in (None,x['timestamp']) for x in (previous[0],bucket[0])):continue
+            if end[0]['duration_ms'] is None or not times[i-1]<=end[0]['event_ms']<=t:continue
+            gap=t-end[0]['event_ms']
+            gaps+=1
+            shortest=gap if shortest is None else min(shortest,gap)
+        results.append(dict(message=label[:256],label_truncated=len(label)>256,severity=severity,
+            distinct_activation_times=len(times),ambiguous_times=ambiguous,peak_in_interval=peak,
+            peak_first_ms=first,peak_last_ms=last,threshold_reached=peak>=min_count,
+            observed_reactivation_gaps=gaps,shortest_clear_to_next_ms=shortest))
+    results.sort(key=lambda x:(-x['peak_in_interval'],-x['severity'],x['message']))
+    hits=sum(x['threshold_reached'] for x in results)
+    return dict(window,pages=pages,interval_ms=interval_ms,min_count=min_count,groups=results[:50],
+                ignored_rows=ignored,groups_truncated=len(results)>50,group_count=len(results),
+                groups_over_threshold=hits,assessment='observed' if hits else 'incomplete' if window['possibly_more'] else 'not_observed',
+                scope='Observed distinct activation timestamps in a closed rolling window by full message and severity. Matching labels do not identify devices. Gaps only use unique matched clears.')
+
+def event_window(args,lo,now,limit,min_severity,pages,summary,clock,*,cycles=False,repeats=None):
     fields=[dict(name=n,type=t) for n,t in [('Active','BOOL'),('Message','STRING'),('Severity','INT'),
             ('Time','DATE_AND_TIME'),('ActiveTime','DATE_AND_TIME'),('Acked','BOOL'),('UpdateType','STRING')]]
     options=dict(fields=fields,filter='',taskId=0,path='',startTime=lo,endTime=now,
@@ -1088,17 +1208,18 @@ def event_window(args,lo,now,limit,min_severity,pages,summary,clock,*,cycles=Fal
         valid(type(msg)==str and type(severity)==int and type(ts)==int and lo<=ts<=now and type(op)==int)
         if severity<min_severity:continue
         duration=ts-start if op==2 and type(start)==int and 0<start<=ts else None
-        result.append(dict(archived_active=active,message=msg if cycles else msg[:256],severity=severity,
+        result.append(dict(archived_active=active,message=msg if cycles or summary or repeats is not None else msg[:256],severity=severity,
             timestamp=instant(ts),event_ms=ts,active_since=instant(start) if start else None,acknowledged=acked,
             event={1:'activated',2:'cleared'}.get(op,'other'),update_type=op,duration_ms=duration))
     result.sort(key=lambda item:item['timestamp'],reverse=True)
     window=dict(start=instant(lo),end=instant(now),clock=clock,examined=len(rows),possibly_more=more)
+    if repeats is not None:return alarm_repeats(result,window,number,*repeats)
     if cycles:return alarm_cycles(result,window,number)
     if not summary:return dict(window,records=result)
     groups={}
     for event in result:
         key=event['message'],event['severity']
-        bucket=groups.setdefault(key,dict(message=key[0],severity=key[1],activated=0,cleared=0,other=0,
+        bucket=groups.setdefault(key,dict(message=key[0][:256],label_truncated=len(key[0])>256,severity=key[1],activated=0,cleared=0,other=0,
             latest=event['timestamp'],timed_clears=0,longest_ms=None))
         bucket[event['event']]+=1
         duration=event['duration_ms']
@@ -1107,7 +1228,7 @@ def event_window(args,lo,now,limit,min_severity,pages,summary,clock,*,cycles=Fal
             bucket['longest_ms']=max(duration,bucket['longest_ms'] or 0)
     ranked=sorted(groups.values(),key=lambda g:(-g['activated'],-g['severity'],g['message']))
     return dict(window,pages=number,matched=len(result),group_count=len(groups),groups=ranked[:50],
-                groups_truncated=len(groups)>50,group_by='message prefix (256 characters) and severity')
+                groups_truncated=len(groups)>50,group_by='full message and severity')
 
 def neighbors(points,time_ms,radius_ms):
     from bisect import bisect_left,bisect_right

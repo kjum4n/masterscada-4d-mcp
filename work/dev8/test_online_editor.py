@@ -193,6 +193,13 @@ async def check(work,call):
             return max(b['maximum'] for b in values['buckets'] if b['good'])
         assert 600<extrema('Level')<1200 and 5000<extrema('Raw')<10000
         print('PASS two aligned trends and a signal without history',flush=True)
+        relation=dict(reference='Raw',measured='Level',gain=0.12,absolute_tolerance=0.01,seconds=20)
+        paired=await call('runtime_trend_compare',**relation)
+        print('Paired trends',paired,flush=True)
+        assert paired['verdict']=='within_tolerance' and paired['paired']>=3
+        shifted=await call('runtime_trend_compare',**relation,bias=1)
+        assert shifted['verdict']=='deviation' and shifted['outside']==shifted['paired']>0
+        print('PASS shifted trend detected',shifted['outside'],flush=True)
         health=await call('runtime_event_archive_state')
         print('Event archive health',health,flush=True)
         assert health['connection']=='connected' and health['read']=='record_observed'
@@ -226,6 +233,11 @@ async def check(work,call):
         assert {x['message'] for x in cycles['cycles']}=={'Bench threshold','Bench interlock'}
         assert all(4000<=x['duration_ms']<=6000 for x in cycles['cycles'])
         assert cycles['paired_only']['peak_concurrent']==2 and cycles['paired_only']['overlap_ms']>0
+        repeated=await call('runtime_alarm_repeats',seconds=60,page_size=2,pages=8,interval_ms=12000,min_count=2)
+        print('Archive repeats',repeated['assessment'],[(x['message'],x['peak_in_interval'],x['shortest_clear_to_next_ms']) for x in repeated['groups']],flush=True)
+        assert repeated['assessment']=='observed' and not repeated['possibly_more']
+        assert any(x['threshold_reached'] and 4000<=x['shortest_clear_to_next_ms']<=6000 for x in repeated['groups']
+                   if x['shortest_clear_to_next_ms'] is not None)
         cut=await call('runtime_alarm_cycles',seconds=60,page_size=1,pages=1)
         assert cut['partial'] and cut['possibly_more'] and not cut['cycles']
         limited=await call('runtime_alarm_summary',seconds=60,page_size=2,pages=1)
@@ -293,6 +305,7 @@ async def check(work,call):
         assert (await call('runtime_status'))['connection']=='disconnected'
         assert (await call('runtime_read',tags=['Level']))=={'connection':'disconnected'}
         assert (await call('runtime_task_statistics'))=={'connection':'disconnected'}
+        assert (await call('runtime_trend_compare',**relation))=={'connection':'disconnected'}
         assert (await call('runtime_archive_compare',tags=['Level']))=={'connection':'disconnected'}
         assert (await call('runtime_history_page',**args,cursor=stale))=={'connection':'disconnected'}
         print('PASS same stdio session detected stopped Runtime, no cached values')

@@ -1732,7 +1732,7 @@ runtime_watch runtime_alarm_trace runtime_history_page runtime_trend_review
 runtime_observation_review runtime_archive_catalog runtime_trend_set runtime_metrics
 runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archive_totals
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
-runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_feedback_review runtime_counter_review runtime_filter_preview""".split(),
+runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
@@ -1834,6 +1834,19 @@ def native_popup_routes(expected_revision:str,source:StrictInt|None=None,target:
                         expected:list[inspect_native.PopupExpected]|None=None,offset:StrictInt=0,limit:StrictInt=50)->dict:
     """Inspect direct OpenDialog links from stored mouse events. Includes library declarations. Filter by source_scope to separate them. Filter by source or target IDs and optionally check expected action/source/target triples. Does not click or invoke actions."""
     return inspect_native.popup_routes(expected_revision,source,target,expected or [],offset,limit,read_db,source_scope)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_trend_compare(reference:str,measured:str,absolute_tolerance:StrictInt|StrictFloat,
+                          gain:StrictInt|StrictFloat=1,bias:StrictInt|StrictFloat=0,
+                          seconds:StrictInt=60,min_pairs:StrictInt=3)->dict:
+    """Compare measured against reference * gain + bias at equal raw archive timestamps. No interpolation. Report excluded timestamps, deviations and insufficient evidence."""
+    return online.trend_compare(reference,measured,gain,bias,absolute_tolerance,seconds,min_pairs)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_alarm_repeats(interval_ms:StrictInt,min_count:StrictInt=3,seconds:StrictInt=60,
+                          min_severity:StrictInt=0,page_size:StrictInt=100,pages:StrictInt=4)->dict:
+    """Find frequent archived alarm activations in rolling intervals. Group by full message and severity. Report distinct timestamps and observed clear-to-next gaps without identifying equipment or acknowledging alarms."""
+    return online.alarm_history(seconds,page_size,min_severity,pages=pages,repeats=(interval_ms,min_count))
 
 if __name__=="__main__":
     main()
