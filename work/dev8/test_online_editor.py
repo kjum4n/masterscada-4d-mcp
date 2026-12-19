@@ -44,16 +44,16 @@ def main():
 async def exercise(folder,outputs):
     with ThreadPoolExecutor(max_workers=1) as executor:
         async with connect(profile='runtime') as (_,call):
-            def start(root,stop,judge):
+            async def start(root,stop,judge):
                 work=executor.submit(d.n.demo_bench.run,store,root,outputs,{'finish':[0,stop]}, {},
                                      judge=judge,diagnostics=True)
                 trace=root/'bench/trace.jsonl'
                 while not trace.exists() or trace.stat().st_size<40:
                     if work.done():raise RuntimeError(work.result())
-                    time.sleep(.1)
+                    await asyncio.sleep(.1)
                 return work
             if '--scale' in sys.argv:
-                work=start(folder,190,lambda rows:dict(scans=len(rows)))
+                work=await start(folder,190,lambda rows:dict(scans=len(rows)))
                 observations=[]
                 seen={'ActiveHi':set(),'ActiveLo':set()}
                 for i in range(6):
@@ -79,14 +79,14 @@ async def exercise(folder,outputs):
                 assert all(values=={True,False} for values in seen.values()),seen
                 print('PASS AI scale bounds, both active flag states and Runtime shutdown')
                 return
-            work=start(folder,345,lambda rows:d.judge_packets(rows,scale))
+            work=await start(folder,355,lambda rows:d.judge_packets(rows,scale))
             first=await verify_source(call)
             await check(work,call)
             assert await call('runtime_watch',tags=['Held'])==dict(connection='disconnected')
             with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
                 replay=Path(tmp)
                 shutil.copytree(folder/'cfg',replay/'cfg')
-                second=start(replay,65,lambda rows:dict(scans=len(rows)))
+                second=await start(replay,65,lambda rows:dict(scans=len(rows)))
                 restored=await verify_source(call)
                 assert restored>first
                 stats=await call('runtime_metrics')
@@ -95,7 +95,8 @@ async def exercise(folder,outputs):
                 assert (await call('runtime_metrics'))==stats
                 print('PASS recovery counters',stats['transport'],flush=True)
                 print('Restored after restart, independent confirmation',first,restored,flush=True)
-                assert second.result()['stopped']
+                assert (await asyncio.wrap_future(second))['stopped']
+                assert (await call('runtime_quality_review',tags=['Level']))=={'connection':'disconnected'}
                 assert (await call('runtime_status'))['connection']=='disconnected'
 
 async def verify_source(call):
@@ -514,13 +515,21 @@ async def check(work,call):
         for k,row in limits['tags'].items():
             assert row['last']['timestamp_origin']=='unverified' and len(row['scale'])+len(row['unobserved'])==8
             print('Scale',k,sorted(row['scale']),row['last']['status_encoding'],flush=True)
+        q=await call('runtime_quality_review',tags=['ScanNo','Frozen'],seconds=2,stale_ms=450)
+        hot,cold=(q['tags'][k] for k in ['ScanNo','Frozen'])
+        assert hot['reviewed']>1 and cold['reviewed']>=1 and cold['last']['freshness']=='stale'
+        for row in (hot,cold):
+            assert row['effective']['good']==row['reviewed'] and row['transitions']==0,row
+            assert row['encoding']['implicit_zero']==row['raw']['unknown'],row
+        print('Quality review',hot['encoding'],cold['encoding'],flush=True)
         stale_range=(await call('runtime_archive_range',**span))['next_cursor']
         stale=(await call('runtime_history_page',**args))['next_cursor']
         stale_table=(await call('runtime_trend_table',**table_args))['next_cursor']
-        print('Shutdown',work.result(),flush=True)
+        print('Shutdown',await asyncio.wrap_future(work),flush=True)
         assert (await call('runtime_archive_range',**span,cursor=stale_range))=={'connection':'disconnected'}
         assert (await call('runtime_trend_table',**table_args,cursor=stale_table))=={'connection':'disconnected'}
         assert (await call('runtime_status'))['connection']=='disconnected'
+        assert (await call('runtime_quality_review',tags=['Level']))=={'connection':'disconnected'}
         assert (await call('runtime_read',tags=['Level']))=={'connection':'disconnected'}
         assert (await call('runtime_task_statistics'))=={'connection':'disconnected'}
         assert (await call('runtime_trend_compare',**relation))=={'connection':'disconnected'}

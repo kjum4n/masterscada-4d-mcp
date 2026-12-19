@@ -219,7 +219,9 @@ SCALE_KINDS={1:'Hi',2:'HiHi',3:'Lo',4:'LoLo',9:'ActiveHiHi',10:'ActiveHi',11:'Ac
 def published_point(rec,typ,now,stale_ms):
     row=point(rec,typ,now,stale_ms)
     omitted='statusCode' not in rec and rec.get('value') is not None
-    return dict(row,status_encoding='implicit_zero' if omitted else
+    effective=0 if omitted else row['quality_code']
+    return dict(row,effective_quality_code=effective,effective_quality='good' if omitted else row['quality'],
+                status_encoding='implicit_zero' if omitted else
                 'explicit' if row['quality_code'] is not None else 'unknown',
                 timestamp_origin='unverified' if row['source_ms'] is not None else 'absent')
 
@@ -229,12 +231,31 @@ def scale_read(tags,seconds):
             'select 1..4 allowed numeric aliases for 1..5 seconds')
     return _collect(tags,1,2000,seconds,scale=True)
 
-def _collect(tags,samples,stale_ms,seconds,*,compare=False,scale=False):
+def quality_review(tags,seconds,stale_ms):
+    require(1<=len(tags)<=8 and 1<=seconds<=5,'select 1..8 aliases for 1..5 seconds')
+    return _collect(tags,1,stale_ms,seconds,quality=True)
+
+def quality_summary(item,total):
+    pts=item['samples']
+    def counts(key,options):
+        return {k:sum(r[key]==k for r in pts) for k in options}
+    codes=sorted({r['effective_quality_code'] for r in pts if r['effective_quality_code']})
+    return dict(state=item['state'],monitored_item_status=item['monitored_item_status'],type=item['type'],
+                received=total,reviewed=len(pts),truncated=total>len(pts),
+                last=pts[-1] if pts else None,missing_values=sum(r['value'] is None for r in pts),
+                encoding=counts('status_encoding',['explicit','implicit_zero','unknown']),
+                raw=counts('quality',['good','nonzero','unknown']),
+                effective=counts('effective_quality',['good','nonzero','unknown']),
+                nonzero_codes=codes,transitions=sum(a['effective_quality_code']!=b['effective_quality_code']
+                        for a,b in zip(pts,pts[1:])),
+                timestamp_age=counts('freshness',['fresh','stale','clock_skew','unknown']))
+
+def _collect(tags,samples,stale_ms,seconds,*,compare=False,scale=False,quality=False):
     p=profile()
     require(1<=len(tags)<=16 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),'select unique allowed aliases')
     require(1<=samples<=12 and 1<=stale_ms<=86400000,'invalid samples or stale_ms')
     requested=tags[:]
-    markers=p.get('confirmations',{}) if seconds and not compare and not scale else {}
+    markers=p.get('confirmations',{}) if seconds and not compare and not scale and not quality else {}
     tags=list(dict.fromkeys(tags+[markers[k] for k in tags if k in markers]))
     def query(args):
         items=[dict(itemId=p['tags'][t][0],type=p['tags'][t][1],taskId=0,path='',clientHandle=i+1,
@@ -246,6 +267,7 @@ def _collect(tags,samples,stale_ms,seconds,*,compare=False,scale=False):
         codes={r['clientHandle']:r['statusCode'] for r in res}
         valid(set(codes)==set(range(1,len(tags)+1)) and all(type(x)==int for x in codes.values()))
         rows={i:[] for i in codes}
+        received={i:0 for i in codes}
         limits={i:{} for i in codes}
         activity={i:{} for i in codes}
         cursor=0
@@ -274,6 +296,7 @@ def _collect(tags,samples,stale_ms,seconds,*,compare=False,scale=False):
                                 flags=activity[i].setdefault(key,dict(observed_true=False,observed_false=False))
                                 flags['observed_true' if v else 'observed_false']=True
                     continue
+                received[i]+=1
                 rows[i].append(r)
                 rows[i]=rows[i][-(128 if seconds else samples):]
             sleep(.06)
@@ -293,6 +316,10 @@ def _collect(tags,samples,stale_ms,seconds,*,compare=False,scale=False):
                              unobserved=[key for key in SCALE_KINDS.values() if key not in fields])
             return dict(server_utc=instant(now) if now else None,tags=result,
                         scope='Last fields and observed flags in this subscription. Unobserved is not disabled. No acknowledgments.')
+        if quality:
+            return dict(server_utc=instant(now) if now else None,
+                        tags={t:quality_summary(result[t],received[i]) for i,t in enumerate(tags,1)},
+                        scope='Last 128 PublishData values per alias. Missing code implies zero only with a value. Age at final packet is not evidence of device connectivity.')
         if compare:
             return compare_archive(p,requested,result,dict(sessionId=args['sessionId']),now)
         if seconds:

@@ -1740,7 +1740,7 @@ runtime_watch runtime_alarm_trace runtime_archive_range runtime_history_page run
 runtime_observation_review runtime_archive_catalog runtime_trend_set runtime_metrics
 runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archive_totals
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
-runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_archive_paths runtime_state_summary runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_alarm_journal runtime_trend_table runtime_period_preview runtime_change_preview runtime_matrix_preview""".split(),
+runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_archive_paths runtime_quality_review runtime_state_summary runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_alarm_journal runtime_trend_table runtime_period_preview runtime_change_preview runtime_matrix_preview""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_instance_link_plan native_instance_settings_preview native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_journal_review native_archive_template_plan native_design_catalog native_design_read native_design_schema native_design_journal
@@ -2070,6 +2070,11 @@ def native_instance_archive_map(expected_revision:str,template_id:StrictInt,ids:
                                 archive:str|None=None)->dict:
     """Build a proposed diagnostic profile for selected direct scalar template fields and instance IDs. Optionally check exact keys in a closed local SQLite archive. No connection or profile changes."""
     return design.instance_map(expected_revision,template_id,ids,instances,archive)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_quality_review(tags:list[str],seconds:StrictInt=2,stale_ms:StrictInt=2000)->dict:
+    """Review raw and inferred status, missing values, transitions and timestamp age for 1..8 allowed aliases over 1..5 seconds. Does not infer PLC connectivity."""
+    return online.quality_review(tags,seconds,stale_ms)
 
 if __name__=="__main__":
     main()
