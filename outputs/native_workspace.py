@@ -216,7 +216,7 @@ def report_set(rev,ids,snapshots):
     return [selected[k] for k in ids]
 
 def references(s):
-    # Recognize literal {source.column} expressions only. Never run expressions.
+    # Recognize direct column expressions and the two aggregate forms emitted by Matrix.cs. Never run expressions.
     fields={}
     issues=[]
     refs=[]
@@ -235,14 +235,22 @@ def references(s):
         check(type(text)==str and len(text)<=65536,'invalid formula text')
         for match in re.finditer(r'\{([^{}]*)\}',text):
             expr=match.group(1).strip()
-            if not re.fullmatch(r'[^\W\d]\w*\.[^\W\d]\w*',expr):
+            agg=re.fullmatch(r'(Sum|Avg)\(\s*([^\W\d]\w*\.[^\W\d]\w*)\s*\)',expr)
+            if agg:expr=agg.group(2)
+            elif not re.fullmatch(r'[^\W\d]\w*\.[^\W\d]\w*',expr):
                 unparsed.append(comp['name'])
                 continue
             col=fields.get(expr)
             if col is None:
                 issues.append(dict(code='unresolved_reference',component=comp['name'],column=expr[:300]))
             else:
-                refs.append(dict(component=comp['name'],column=expr,signal=col.get('link')))
+                item=dict(component=comp['name'],column=expr,signal=col.get('link'))
+                if agg:
+                    item['aggregate']=agg.group(1)
+                    if col['kind']=='MsArchiveBindedColumn' and col.get('numeric') is False:
+                        issues.append(dict(code='non_numeric_aggregate',component=comp['name'],column=expr[:300]))
+                    elif col['kind']!='MsArchiveBindedColumn' or col.get('numeric') is not True:unparsed.append(comp['name'])
+                refs.append(item)
         if text.count('{')!=text.count('}') or ('{' not in text and '.' in text):
             unparsed.append(comp['name'])
     for band in s['bands']:
@@ -265,7 +273,7 @@ def references(s):
 def reference_check(rev,report,snapshot):
     doc=report_set(rev,[report],None if snapshot is None else [snapshot])[0]
     return dict(revision=rev,origin='editor' if snapshot is None else 'snapshot',
-                scope='Literal source.column cells and supported numeric band filters only',**references(doc))
+                scope='Direct source.column cells, simple Sum and Avg, supported numeric band filters',**references(doc))
 
 def transfer(rev,source,targets,selection,snapshots):
     unique(targets,24)
@@ -316,3 +324,70 @@ def transfer(rev,source,targets,selection,snapshots):
     batch=Batch(targets=proposed).model_dump(exclude_none=True) if proposed and not blocked else None
     return dict(revision=rev,source=source,origin='editor' if snapshots is None else 'snapshot',
                 targets=rows,blocked=blocked,batch=batch,next_step='native_report_batch_plan' if batch else None)
+
+class ColumnBinding(p.Strict):
+    source:er.Name
+    column:er.Name
+    signal:Id
+
+class ColumnMove(ColumnBinding):
+    current_signal:Id
+
+def binding_check(doc,expected):
+    check(1<=len(expected)<=64 and len({(x.source,x.column) for x in expected})==len(expected),
+          'select 1..64 distinct archive columns')
+    results=[]
+    for x in expected:
+        matches=[c for source in doc['sources'] if source['name']==x.source for c in source['columns'] if c['name']==x.column]
+        actual=matches[0]['link'] if len(matches)==1 else None
+        state=('missing' if not matches else 'ambiguous' if len(matches)>1 else
+               'unsupported' if matches[0]['kind']!='MsArchiveBindedColumn' else 'unbound' if not actual else
+               'wrong_signal' if actual!=x.signal else 'match')
+        results.append(dict(source=x.source,column=x.column,expected=x.signal,actual=actual,state=state))
+    return dict(report=doc['report'],checked=results,passed=all(r['state']=='match' for r in results))
+
+def report_bindings(rev,report,expected):
+    doc=report_set(rev,[report],None)[0]
+    return dict(revision=rev,**binding_check(doc,expected))
+
+def predicted_columns(doc,moves):
+    from copy import deepcopy
+    check(1<=len(moves)<=24,'select 1..24 archive columns')
+    check(Counter((x.source,x.current_signal) for x in moves)==Counter((x.source,x.signal) for x in moves),
+          'expected permutation within each source')
+    old=[ColumnBinding(source=x.source,column=x.column,signal=x.current_signal) for x in moves]
+    check(binding_check(doc,old)['passed'],'unexpected column provider')
+    after=deepcopy(doc)
+    for x in moves:
+        src=er.pick(after['sources'],x.source)
+        column=er.pick(src['columns'],x.column)
+        check(column['numeric'],'only numeric archive columns')
+        column['link']=x.signal
+    return after
+
+def rewire_report(rev,report,moves,plan_id=None):
+    unique([report])
+    check(1<=len(moves)<=24,'select 1..24 archive columns')
+    with store.editor_lock():
+        head=active(rev)
+        req=dict(report=report,moves=[x.model_dump() for x in moves])
+        token=m.signature([store.VERSION,'report-columns',rev,head['files'],req])
+        if plan_id is not None:check(plan_id==token,'column plan mismatch')
+        with n.scratch(n.directory(rev),head['files']) as job:
+            before=bundle(job,[report])[0]['data']
+            expected=predicted_columns(before,moves)
+            audit=references(before)
+            check(not audit['issue_count'],'report contains unresolved references')
+            updated={x.source+'.'+x.column:x.signal for x in moves if x.signal!=x.current_signal}
+            impact=dict(uses=[dict(x,new_signal=updated[x['column']]) for x in audit['uses'] if x['column'] in updated],
+                        unchecked=audit['unchecked'],unchecked_count=audit['unchecked_count'],truncated=audit['truncated'])
+            details=store.invoke(job,'native',dict(job=job,report_wires=req))
+            check(Counter((x['source'],x['column'],x['signal']) for x in details)==
+                  Counter((x.source,x.column,x.signal) for x in moves),'column edit mismatch')
+            changed=sum(x.signal!=x.current_signal for x in moves)
+            after=bundle(job,[report])[0]['data']
+            check(after==expected,'report reopen mismatch')
+            saved=plan_id is not None and bool(changed)
+            if saved:n.publish(job,head['rows'],rev)
+            return dict(revision=job if saved else rev,parent_revision=rev,report=report,plan_id=token,changes=req['moves'],
+                        impact=impact,editor_columns=details,changed_count=changed,saved=saved,verified=True)

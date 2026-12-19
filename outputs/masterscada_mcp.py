@@ -1526,7 +1526,7 @@ def runtime_trend_review(tag:str,seconds:StrictInt=60,gap_ms:StrictInt=0,bins:St
 
 @server.tool(annotations=READ_ONLY)
 def native_report_reference_check(expected_revision:str,report:StrictInt,snapshot:dict|None=None)->dict:
-    """Trace simple source.column text expressions and band conditions to linked signals. Use native_report_read output for optional offline analysis. No expression execution."""
+    """Trace direct source.column text expressions, simple Sum and Avg, and band conditions to linked signals. Use native_report_read output for optional offline analysis. No expression execution."""
     return workspace.reference_check(expected_revision,report,snapshot)
 
 @server.tool(annotations=READ_ONLY)
@@ -1628,6 +1628,21 @@ def native_display_swap_apply(expected_revision:str,screen:StrictInt,patches:lis
 def native_screen_template_check(expected_revision:str,screen:StrictInt,template_owner:StrictInt,candidate_owner:StrictInt,pairs:list[inspect_native.WidgetPair],target_screen:StrictInt|None=None)->dict:
     """Compare 1..32 pairs of repeated equipment widgets on one or two offline screens. Check both owners, relative signal paths, commands and display properties."""
     return inspect_native.screen_template(expected_revision,screen,template_owner,candidate_owner,pairs,target_screen,read_db)
+
+@server.tool(annotations=READ_ONLY)
+def native_report_binding_check(expected_revision:str,report:StrictInt,expected:list[workspace.ColumnBinding])->dict:
+    """Check 1..64 named archive columns against expected signal IDs on an editor copy. Detect missing, ambiguous, unsupported, unbound and crossed sources."""
+    return workspace.report_bindings(expected_revision,report,expected)
+
+@server.tool(annotations=READ_ONLY)
+def native_report_rewire_plan(expected_revision:str,report:StrictInt,moves:list[workspace.ColumnMove])->dict:
+    """Preview a permutation of up to 24 compatible numeric archive providers within their existing report sources. Reopen the editor copy and verify the snapshot."""
+    return workspace.rewire_report(expected_revision,report,moves)
+
+@server.tool()
+def native_report_rewire_apply(expected_revision:str,report:StrictInt,moves:list[workspace.ColumnMove],plan_id:str)->dict:
+    """Apply verified archive column connections as one offline revision. Does not write archive samples, schedule reports or deploy."""
+    return workspace.rewire_report(expected_revision,report,moves,plan_id)
 
 if __name__=="__main__":
     report_clock.serve(server)

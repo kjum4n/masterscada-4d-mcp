@@ -51,6 +51,12 @@ async def main():
         async def check():
             return await call('native_report_reference_check',expected_revision=REV,report=2,snapshot=dst)
         assert (await check())['uses']==[dict(component='Formula',column='History.Reading',signal=456)]
+        dst['components'][1]['text']='{Avg(History.Reading)} {Sum( History.Reading )}'
+        review=await check()
+        assert [x['aggregate'] for x in review['uses']]==['Avg','Sum'] and not review['unchecked_count']
+        dst['components'][1]['text']='{Sum(History.Missing)} {Avg(History.Reading + 2)}'
+        review=await check()
+        assert review['issues'][0]['code']=='unresolved_reference' and review['unchecked_count']==1
         dst['components'][1]['text']='{History.Missing} {History.Reading + 2}'
         verdict=await check()
         assert verdict['issues'][0]['code']=='unresolved_reference' and verdict['unchecked_count']==1
