@@ -11,7 +11,7 @@ def run(reply,**options):
             assert kw['items'][0]['itemId']==1
             return dict(serverTime=90000)
         if method=='GetArchivedEvents':
-            assert kw['archiveId']==9 and kw['maxRecs']==1 and kw['startTime']==30000 and kw['endTime']==90000
+            assert kw['archiveId']==9 and kw['maxRecs']==1 and kw['startTime']==30000 and kw['endTime']==90001
             assert [f['name'] for f in kw['fields']]==['Time']
             assert not isinstance(reply,Exception) or str(reply)==f'GetEventsArchiveState_error_{0x80750000}'
             return dict(recs=[[89000]],continuationPoint='private')

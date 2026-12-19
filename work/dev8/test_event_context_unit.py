@@ -14,10 +14,10 @@ def fake(method,**kw):
         return dict(serverTime=stamp,items=[dict(statusCode=0,type=x['type'],archiveItemId=x['itemId'],
                 startTime=stamp-20000,endTime=stamp)])
     if method=='GetArchivedEvents':
-        assert kw['endTime']==stamp and kw['startTime']==stamp-10000
+        assert kw['endTime']==stamp+1 and kw['startTime']==stamp-10000
         return dict(recs=[[True,'A',5,base,base,False,1],[False,'B',2,base-2000,None,None,3]])
     assert method=='HistoryReadRaw'
-    assert kw['parameters']['startTime']==base-1000 and kw['parameters']['endTime']==base+1000
+    assert kw['parameters']['startTime']==base-1000 and kw['parameters']['endTime']==base+1001
     key=kw['data'][0]['archiveItemId']
     rows=([[base-1000,0,0],[base,1,0],[base,2,0],[base+500,4,32],[base+800,6,0]]
           if key==1 else [[base,False,0],[base+1,None,None]])

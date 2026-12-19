@@ -308,6 +308,8 @@ async def check(work,call):
         assert fixed==dict(seconds=4,end_ms=stamp+2000)
         matched=await call('runtime_alarm_journal',event='cleared',min_severity=6,**fixed)
         assert [e['event_ms'] for e in matched['rows']]==[stamp]
+        boundary=await call('runtime_alarm_journal',seconds=1,end_ms=stamp,event='cleared',min_severity=6)
+        assert [e['event_ms'] for e in boundary['rows']]==[stamp]
         repeated=await call('runtime_event_context',tags=['Level','Raw'],radius_ms=2000,min_severity=6,**fixed)
         assert repeated['records'][0]['event_ms']==stamp
         view=dict(pens=[dict(tag=k) for k in ['Level','Raw']],**fixed)
@@ -321,6 +323,10 @@ async def check(work,call):
                 assert cell['origin']=='exact' and cell['value']==point['value']
                 assert cell['quality_code']==point['quality_code']
         assert (await call('runtime_trend_table',**view))['rows']==table['rows']
+        right=max(t for t in by_time if by_time[t]['Raw']['origin']=='exact')
+        edge=await call('runtime_trend_table',pens=[dict(tag='Raw')],seconds=2,end_ms=right)
+        assert edge['rows'][-1]['time_ms']==right
+        print('PASS exact right edge, event and sample',flush=True)
         print('PASS event replay, one clear, repeatable trend',len(by_time),'rows, exact value and quality',flush=True)
         totals=await call('runtime_archive_totals',tags=chosen+['Fault'],seconds=20,max_gap_ms=6500,rates_per_hour=['Raw'])
         print('Archive totals',totals.get('tags',totals),flush=True)
@@ -330,7 +336,8 @@ async def check(work,call):
         assert values['Fault']['on_ms']>0 and values['Fault']['off_ms']>0
         assert all(v['covered_ms']+sum(v['excluded_ms'].values())==20000 for v in values.values())
         print('PASS archive totals and excluded intervals',flush=True)
-        report=await call('runtime_period_preview',tags=chosen+['Fault'],interval_ms=5000,seconds=20,
+        pinned=totals['end_ms']
+        report=await call('runtime_period_preview',tags=chosen+['Fault'],interval_ms=5000,seconds=20,end_ms=pinned,
                           max_gap_ms=6500,rates_per_hour=['Raw'])
         rows=report['rows']
         assert len(rows)==4 and all(r['end_ms']-r['start_ms']==5000 for r in rows)
@@ -342,9 +349,25 @@ async def check(work,call):
         starts=sum(r['cells']['Fault']['rising_edges'] or 0 for r in rows)
         amount=sum(r['cells']['Raw']['integral_per_hour_input'] or 0 for r in rows)
         assert starts>=1 and amount>0
+        rate='integral_per_hour_input'
+        assert report['end_ms']==pinned and abs(amount-report['tags']['Raw']['totals'][rate])<1e-7
+        def samples(meta):
+            return (meta['records'],meta['first_sample_ms'],meta['last_sample_ms'],meta['samples_sha256'][:10])
+        print('Latest snapshot totals',samples(values['Raw']),samples(report['tags']['Raw']),flush=True)
+        if report['tags']['Raw']['samples_sha256']==values['Raw']['samples_sha256']:
+            assert abs(amount-values['Raw'][rate])<1e-7
+        pinned-=3000
+        closed_args=dict(tags=['Raw'],seconds=20,end_ms=pinned,max_gap_ms=2000,rates_per_hour=['Raw'])
+        closed=await call('runtime_archive_totals',**closed_args)
+        buckets=await call('runtime_period_preview',**closed_args,interval_ms=5000)
+        raw=closed['tags']['Raw']
+        print('Closed snapshot totals',samples(raw),samples(buckets['tags']['Raw']),flush=True)
+        assert raw['samples_sha256']==buckets['tags']['Raw']['samples_sha256']
+        assert abs(raw[rate]-sum(r['cells']['Raw'][rate] or 0 for r in buckets['rows']))<1e-7
         change_args=dict(columns=[dict(tag='Fault'),dict(tag='Raw',mode='last',primary=False),
-                                  dict(tag='Level',primary=False)],seconds=20,deadband_ms=10,limit=1)
+                                  dict(tag='Level',primary=False)],seconds=20,deadband_ms=10,limit=1,end_ms=pinned)
         page=await call('runtime_change_preview',**change_args)
+        assert page['end_ms']==pinned and page['columns']['Raw']['samples_sha256']==raw['samples_sha256']
         assert page['total']==page['columns']['Fault']['records']>=2 and page['total']<page['columns']['Raw']['records']
         changed=page['rows'][:]
         while page['next_cursor']:
@@ -356,7 +379,25 @@ async def check(work,call):
         print('PASS change preview',len(changed),'rows from primary BOOL, raw records',page['columns']['Raw']['records'],flush=True)
         measures=[dict(label='Amount',unit='unit',op='flow',method='linear',per='hour',max_gap_seconds=2)]
         fleet=[dict(group='Station',name=t,tags=[t]) for t in ['Raw','Level']]
-        matrix=await call('runtime_matrix_preview',measures=measures,equipment=fleet,seconds=20,interval_seconds=5,output='both')
+        import save_matrix
+        request=dict(measures=measures,equipment=fleet,seconds=20,interval_seconds=5,end_ms=pinned)
+        async def capture(name,**args):
+            nonlocal matrix
+            matrix=await call(name,**args)
+            return matrix
+        matrix=None
+        previous=Path.cwd()
+        with tempfile.TemporaryDirectory(dir=store.lab/'jobs') as folder:
+            try:
+                os.chdir(folder)
+                output,receipt=await save_matrix.export(capture,request,'bench')
+                assert receipt['repeat']==request and json.loads((output/'receipt.json').read_bytes())==receipt
+                assert all((output/name).stat().st_size==info['size'] for name,info in receipt['files'].items())
+            finally:os.chdir(previous)
+        assert matrix['end_ms']==pinned and matrix['start_ms']==closed['start_ms']
+        assert matrix['rows'][0]['channels'][0]['samples_sha256']==raw['samples_sha256']
+        assert abs(matrix['rows'][0]['channels'][0]['total']['value']-raw[rate])<1e-7
+        print('PASS shared archive interval, matching totals and saved matrix pair',flush=True)
         assert len(matrix['intervals'])==4 and len(matrix['groups'])==1
         amounts=[r['channels'][0]['total']['value'] for r in matrix['rows']]
         assert all(v>0 for v in amounts) and abs(sum(amounts)-matrix['overall']['values'][0])<1e-8

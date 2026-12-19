@@ -223,7 +223,7 @@ def live_summary(rows,measures):
     return dict(rows=rows,groups=[dict(group=items[0]['group'],**rollup(items,measures)) for items in groups.values()],
                 overall=rollup(rows,measures))
 
-def live_preview(measures,equipment,seconds,interval_seconds,output='data'):
+def live_preview(measures,equipment,seconds,interval_seconds,output='data',end_ms=None):
     check(output in ('data','xlsx','pdf','both'),'invalid report format')
     if __package__:from . import runtime_online as api
     else:import runtime_online as api
@@ -238,7 +238,8 @@ def live_preview(measures,equipment,seconds,interval_seconds,output='data'):
         Equipment(group=r.group,name=r.name,ids=[profile['tags'][t][0] for t in r.tags]) for r in equipment])
     validate(table)
     def query(args):
-        end,info=api.archive_index(profile,tags,args)
+        now,info=api.archive_index(profile,tags,args)
+        end=api.archive_end(end_ms,now,seconds)
         start=end-seconds*1000
         width=interval_seconds*1000
         rows=[]
@@ -250,13 +251,15 @@ def live_preview(measures,equipment,seconds,interval_seconds,output='data'):
                 if record['state']=='indexed':
                     lo,hi=max(start,record['first_ms']),min(end,record['last_ms'])
                     if lo<=hi:points,_=api.raw_points(args,meta,record['type'],lo,hi,True)
-                channels.append(live_channel(tag,record['state'],points,m,start,end,width))
+                channel=live_channel(tag,record['state'],points,m,start,end,width)
+                channel.update(api.sample_evidence(points))
+                channels.append(channel)
             rows.append(dict(group=r.group,name=r.name,channels=channels,values=[c['total']['value'] for c in channels]))
-        return dict(start_utc=api.instant(start),end_utc=api.instant(end),
+        return dict(start_ms=start,end_ms=end,start_utc=api.instant(start),end_utc=api.instant(end),
                     measures=[m.model_dump(exclude_none=True) for m in measures],
                     intervals=[dict(start_ms=t,end_ms=t+width) for t in range(start,end,width)],
                     **live_summary(rows,measures),
-                    scope='Latest half-open intervals. Flow uses covered spans only with in-window endpoints. No skipped-region metadata. Means weighted equally by equipment. Counter differences require two valid points per cell. No Stimulsoft execution.')
+                    scope='Half-open intervals. Flow uses covered spans only with in-window endpoints. No skipped-region metadata. Means weighted equally by equipment. Counter differences require two valid points per cell. No Stimulsoft execution.')
     result=api.observe(profile,None,query)
     if output!='data' and result['connection']=='connected':
         result['files']=inline_matrix(result,output)

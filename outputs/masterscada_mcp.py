@@ -1614,9 +1614,9 @@ def runtime_event_context(tags:list[str],seconds:StrictInt=60,radius_ms:StrictIn
     return online.event_context(tags,seconds,radius_ms,min_severity,limit,end_ms)
 
 @server.tool(annotations=READ_ONLY)
-def runtime_archive_totals(tags:list[str],seconds:StrictInt=60,max_gap_ms:StrictInt=2000,rates_per_hour:list[str]|None=None)->dict:
-    """Summarize up to six approved archives for 1..300 seconds. Time means, optional integration of hourly rates, BOOL on/off times and excluded spans. No extrapolation beyond samples."""
-    return online.archive_totals(tags,seconds,max_gap_ms,rates_per_hour or [])
+def runtime_archive_totals(tags:list[str],seconds:StrictInt=60,max_gap_ms:StrictInt=2000,rates_per_hour:list[str]|None=None,end_ms:StrictInt|None=None)->dict:
+    """Summarize up to six approved archives for 1..300 seconds. Time means, optional integration of hourly rates, BOOL on/off times and excluded spans. No extrapolation beyond samples. Optional end_ms pins the right edge in UTC epoch milliseconds."""
+    return online.archive_totals(tags,seconds,max_gap_ms,rates_per_hour or [],end_ms)
 
 @server.tool(annotations=READ_ONLY)
 def native_display_swap_plan(expected_revision:str,screen:StrictInt,patches:list[design.DisplayPatch])->dict:
@@ -1913,22 +1913,22 @@ def native_pen_theme(expected_revision:str,trend:StrictInt,bindings:list[pen_pre
 
 @server.tool(annotations=READ_ONLY)
 def runtime_period_preview(tags:list[str],interval_ms:StrictInt,seconds:StrictInt=60,max_gap_ms:StrictInt=2000,
-                           rates_per_hour:list[str]|None=None)->dict:
-    """Preview an interval report for 1..6 approved archive tags. Sample statistics, covered time means, hourly rate integrals, BOOL on-time and observed starts. Up to 60 rows and 120 cells. No rendering or project changes."""
-    return online.period_preview(tags,seconds,interval_ms,max_gap_ms,rates_per_hour or [])
+                           rates_per_hour:list[str]|None=None,end_ms:StrictInt|None=None)->dict:
+    """Preview an interval report for 1..6 approved archive tags. Sample statistics, covered time means, hourly rate integrals, BOOL on-time and observed starts. Up to 60 rows and 120 cells. No rendering or project changes. Optional end_ms pins the right edge in UTC epoch milliseconds."""
+    return online.period_preview(tags,seconds,interval_ms,max_gap_ms,rates_per_hour or [],end_ms)
 
 @server.tool(annotations=READ_ONLY)
 def runtime_change_preview(columns:list[online.ChangeColumn],seconds:StrictInt=60,deadband_ms:StrictInt=0,
-                           max_hold_ms:StrictInt=2000,limit:StrictInt=50,cursor:str|None=None)->dict:
-    """Preview asynchronous report columns in one paged archive snapshot. Primary columns set row times. Exact mode allows a timestamp deadband. Last mode holds only past observations within max_hold_ms. No edits or rendering."""
-    return online.change_preview(columns,seconds,deadband_ms,max_hold_ms,limit,cursor)
+                           max_hold_ms:StrictInt=2000,limit:StrictInt=50,cursor:str|None=None,end_ms:StrictInt|None=None)->dict:
+    """Preview asynchronous report columns in one paged archive snapshot. Primary columns set row times. Exact mode allows a timestamp deadband. Last mode holds only past observations within max_hold_ms. No edits or rendering. Optional end_ms pins the right edge in UTC epoch milliseconds."""
+    return online.change_preview(columns,seconds,deadband_ms,max_hold_ms,limit,cursor,end_ms)
 
 @server.tool(annotations=READ_ONLY)
 def runtime_matrix_preview(measures:list[matrix.Measure],equipment:list[matrix.LiveEquipment],
                            seconds:StrictInt=60,interval_seconds:StrictInt=10,
-                           output:Literal['data','xlsx','pdf','both']='data')->dict:
-    """Preview grouped equipment totals from up to six approved numeric archive aliases in measure order. Reuse matrix measures for mean, sum, counter or flow with step/linear integration. Optionally return inline XLSX or PDF bytes as Base64 in files. No disk writes or scheduling."""
-    return matrix.live_preview(measures,equipment,seconds,interval_seconds,output)
+                           output:Literal['data','xlsx','pdf','both']='data',end_ms:StrictInt|None=None)->dict:
+    """Preview grouped equipment totals from up to six approved numeric archive aliases in measure order. Reuse matrix measures for mean, sum, counter or flow with step/linear integration. Optionally return inline XLSX or PDF bytes as Base64 in files. No disk writes or scheduling. Optional end_ms pins the right edge in UTC epoch milliseconds."""
+    return matrix.live_preview(measures,equipment,seconds,interval_seconds,output,end_ms)
 
 @server.tool(annotations=READ_ONLY)
 def native_report_processing_check(expected_revision:str,report:StrictInt,expected:list[periods.ProcessingRule])->dict:

@@ -14,10 +14,10 @@ def post(method,**kw):
     if method=='GetArchiveItems':
         return dict(serverTime=now,items=[dict(statusCode=0,type='REAL',archiveItemId=1,startTime=start-10,endTime=now)])
     if method=='GetArchivedEvents':
-        assert kw['startTime']==start and kw['endTime']==end and not kw['filter']
+        assert kw['startTime']==start and kw['endTime']==end+1 and not kw['filter']
         return dict(recs=[[True,'Start',2,t,t,False,1] for t in times])
     assert method=='HistoryReadRaw'
-    assert kw['parameters']['startTime']==start and kw['parameters']['endTime']==end
+    assert kw['parameters']['startTime']==start and kw['parameters']['endTime']==end+1
     return dict(data=[dict(archiveItemId=1,values=[[t,i,0] for i,t in enumerate(times)])])
 def reject(fn):
     try:fn()
@@ -58,6 +58,16 @@ with patch.object(a,'post',side_effect=post),patch.object(a,'profile',return_val
     reject(lambda:table(now+1))
     reject(lambda:journal(10**15))
     reject(lambda:a.event_context(['Value'],4,1000,0,1,now+1))
+# The transport excludes endTime. Force several splits and a single-millisecond request.
+def dense(method,**kw):
+    lo,stop=kw['parameters']['startTime'],kw['parameters']['endTime']
+    assert method=='HistoryReadRaw' and start<=lo<stop<=start+8
+    rows=[[ms,1,0] for ms in range(lo,stop)]
+    return dict(data=[dict(archiveItemId=1,values=rows[:2],areMoreValues=len(rows)>2)])
+with patch.object(a,'post',side_effect=dense):
+    for hi in [start,start+1,start+6,start+7]:
+        points,more=a.raw_points({},dict(archiveItemId=1),'REAL',start,hi,True)
+        assert not more and [v['source_ms'] for v in points]==list(range(start,hi+1))
 async def check():
     async with connect(profile='runtime') as (session,call):
         tools={t.name:t for t in (await session.list_tools()).tools}

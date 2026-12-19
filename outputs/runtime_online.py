@@ -590,7 +590,8 @@ def replay(rows,stale_ms):
 def raw_points(args,meta,typ,start,end,paged):
     seconds=(end-start)/1000
     def fetch(lo,hi):
-        result=post('HistoryReadRaw',**args,parameters=dict(startTime=lo,endTime=hi,
+        # The MCP sample window includes hi. Runtime uses [startTime, endTime).
+        result=post('HistoryReadRaw',**args,parameters=dict(startTime=lo,endTime=hi+1,
         returnBounds=False,returnFirstLastValue=False,resampleInterval=0),
         data=[dict(archiveItemId=meta['archiveItemId'],clientHandle=1)])['data']
         valid(type(result)==list and len(result)==1 and result[0]['archiveItemId']==meta['archiveItemId'])
@@ -874,16 +875,17 @@ def change_rows(columns,series,deadband,max_hold):
             row['cells'][c.tag]=cell
     return rows
 
-def change_preview(columns,seconds,deadband,max_hold,limit,cursor):
+def change_preview(columns,seconds,deadband,max_hold,limit,cursor,end_ms=None):
     p=profile()
     tags=[c.tag for c in columns]
     require(1<=len(tags)<=6 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags)
             and any(c.primary for c in columns),'select 1..6 distinct allowed aliases including a primary column')
     require(1<=seconds<=300 and 0<=deadband<=seconds*1000 and 1<=max_hold<=300000 and 1<=limit<=100,
             'invalid change preview settings')
-    spec=('changes',tuple((c.tag,c.mode,c.primary) for c in columns),seconds,deadband,max_hold,limit,p)
+    spec=('changes',tuple((c.tag,c.mode,c.primary) for c in columns),seconds,deadband,max_hold,limit,end_ms,p)
     def query(args):
-        end,info=archive_index(p,tags,args)
+        now,info=archive_index(p,tags,args)
+        end=archive_end(end_ms,now,seconds)
         start=end-seconds*1000
         series={}
         metadata={}
@@ -894,9 +896,9 @@ def change_preview(columns,seconds,deadband,max_hold,limit,cursor):
                 lo,hi=max(start,record['first_ms']),min(end,record['last_ms'])
                 if lo<=hi:points,_=raw_points(args,meta,record['type'],lo,hi,True)
             series[c.tag]=points
-            metadata[c.tag]=dict(mode=c.mode,primary=c.primary,state=record['state'],records=len(points))
+            metadata[c.tag]=dict(mode=c.mode,primary=c.primary,state=record['state'],records=len(points),**sample_evidence(points))
         rows=change_rows(columns,series,deadband,max_hold)
-        return dict(start_utc=instant(start),end_utc=instant(end),columns=metadata,samples=rows,session=state(p),
+        return dict(start_ms=start,end_ms=end,start_utc=instant(start),end_utc=instant(end),columns=metadata,samples=rows,session=state(p),
                     deadband_ms=deadband,max_hold_ms=max_hold,
                     scope='Earliest primary timestamp anchors each group. Exact candidates within tolerance are consumed once. Last uses only records at or before the anchor. Missing and ambiguous cells are null.')
     data=snapshot_page(p,spec,limit,cursor,lambda:observe(p,None,query))
@@ -971,6 +973,12 @@ def table_csv(tags,rows,header,localized):
                          stamps[0] if stamps else None,stamps[1] if len(stamps)>1 else None))
         writer.writerow(line)
     return buf.getvalue()
+
+def sample_evidence(rows):
+    from hashlib import sha256
+    data=[[r['source_ms'],r['value'],r['quality'],r.get('quality_code')] for r in rows]
+    return dict(samples_sha256=sha256(json.dumps(data,allow_nan=False,separators=(',',':')).encode()).hexdigest(),
+                first_sample_ms=data[0][0] if data else None,last_sample_ms=data[-1][0] if data else None)
 
 def archive_end(end_ms,now,seconds):
     if end_ms is None:return now
@@ -1204,7 +1212,7 @@ def probe_event_archive(args,p,seconds):
     start=now-seconds*1000
     data=post('GetArchivedEvents',**args,archiveId=p['event_archive'],
               fields=[dict(name='Time',type='DATE_AND_TIME')],filter='',taskId=0,path='',
-              startTime=start,endTime=now,inverse=True,maxRecs=1,maxSize=262144)
+              startTime=start,endTime=now+1,inverse=True,maxRecs=1,maxSize=262144)
     records=data.get('recs',[])
     valid(type(records)==list and len(records)<=1)
     valid(type(data.get('hasMore',False))==bool and (records or not data.get('hasMore')))
@@ -1414,7 +1422,7 @@ def alarm_journal(seconds=60,contains='',min_severity=0,max_severity=65535,event
 def event_window(args,lo,now,limit,min_severity,pages,summary,clock,*,cycles=False,repeats=None,journal=False):
     fields=[dict(name=n,type=t) for n,t in [('Active','BOOL'),('Message','STRING'),('Severity','INT'),
             ('Time','DATE_AND_TIME'),('ActiveTime','DATE_AND_TIME'),('Acked','BOOL'),('UpdateType','STRING')]]
-    options=dict(fields=fields,filter='',taskId=0,path='',startTime=lo,endTime=now,
+    options=dict(fields=fields,filter='',taskId=0,path='',startTime=lo,endTime=now+1,
                  inverse=True,maxRecs=limit,maxSize=262144)
     rows=[]
     seen=set()
@@ -1545,22 +1553,23 @@ def period_totals(points,typ,start,end,max_gap,rate):
         if rate:data['integral_per_hour_input']=total/3600000 if good_ms else None
     return data
 
-def archive_totals(tags,seconds,max_gap_ms,rates_per_hour):
+def archive_totals(tags,seconds,max_gap_ms,rates_per_hour,end_ms=None):
     p=profile()
     require(1<=len(tags)<=6 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),'select 1..6 allowed aliases')
     require(len(set(rates_per_hour))==len(rates_per_hour) and
             all(t in tags and p['tags'][t][1]!='BOOL' for t in rates_per_hour),'select unique numeric rate aliases')
     require(1<=seconds<=300 and 1<=max_gap_ms<=300000,'invalid interval or gap')
     def query(args):
-        end,info=archive_index(p,tags,args)
+        now,info=archive_index(p,tags,args)
+        end=archive_end(end_ms,now,seconds)
         start=end-seconds*1000
         totals={}
         for tag,(record,meta) in info.items():
             points=[]
             if record['state']=='indexed' and record['last_ms']>=start and record['first_ms']<=end:
                 points,_=raw_points(args,meta,record['type'],max(start,record['first_ms']),end,True)
-            totals[tag]=dict(record,**period_totals(points,record['type'],start,end,max_gap_ms,tag in rates_per_hour))
-        return dict(start_utc=instant(start),end_utc=instant(end),max_gap_ms=max_gap_ms,tags=totals,
+            totals[tag]=dict(record,**sample_evidence(points),**period_totals(points,record['type'],start,end,max_gap_ms,tag in rates_per_hour))
+        return dict(start_ms=start,end_ms=end,start_utc=instant(start),end_utc=instant(end),max_gap_ms=max_gap_ms,tags=totals,
             scope='Covered intervals only. Numeric trapezoids, BOOL left hold. Rate aliases assume units per hour.')
     return observe(p,None,query)
 
@@ -1623,7 +1632,7 @@ def interval_cells(points,typ,start,end,width,max_gap,rate):
         cells.append(cell)
     return cells
 
-def period_preview(tags,seconds,interval_ms,max_gap_ms,rates_per_hour):
+def period_preview(tags,seconds,interval_ms,max_gap_ms,rates_per_hour,end_ms=None):
     p=profile()
     require(1<=len(tags)<=6 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),'select 1..6 allowed aliases')
     require(len(set(rates_per_hour))==len(rates_per_hour) and
@@ -1632,7 +1641,8 @@ def period_preview(tags,seconds,interval_ms,max_gap_ms,rates_per_hour):
     count=(seconds*1000+interval_ms-1)//interval_ms
     require(count<=60 and count*len(tags)<=120,'limit preview to 60 rows and 120 cells')
     def query(args):
-        end,info=archive_index(p,tags,args)
+        now,info=archive_index(p,tags,args)
+        end=archive_end(end_ms,now,seconds)
         start=end-seconds*1000
         rows=[dict(start_ms=i,end_ms=min(i+interval_ms,end),cells={}) for i in range(start,end,interval_ms)]
         metadata={}
@@ -1641,10 +1651,12 @@ def period_preview(tags,seconds,interval_ms,max_gap_ms,rates_per_hour):
             if record['state']=='indexed':
                 lo,hi=max(start,record['first_ms']),min(end,record['last_ms'])
                 if lo<=hi:points,_=raw_points(args,meta,record['type'],lo,hi,True)
-            metadata[tag]=dict(state=record['state'],type=record['type'],records=len(points))
+            metadata[tag]=dict(state=record['state'],type=record['type'],records=len(points),
+                               totals=period_totals(points,record['type'],start,end,max_gap_ms,tag in rates_per_hour),
+                               **sample_evidence(points))
             data=interval_cells(points,record['type'],start,end,interval_ms,max_gap_ms,tag in rates_per_hour)
             for r,c in zip(rows,data,strict=True):r['cells'][tag]=c
-        return dict(start_utc=instant(start),end_utc=instant(end),interval_ms=interval_ms,max_gap_ms=max_gap_ms,
+        return dict(start_ms=start,end_ms=end,start_utc=instant(start),end_utc=instant(end),interval_ms=interval_ms,max_gap_ms=max_gap_ms,
                     rows=rows,tags=metadata,scope='Preview only. Left-closed buckets, final end included. Exact good samples for statistics. Time estimates use covered spans only. BOOL edges assigned at the later sample.')
     return observe(p,None,query)
 

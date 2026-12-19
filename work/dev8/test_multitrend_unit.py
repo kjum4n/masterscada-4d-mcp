@@ -17,7 +17,7 @@ def fake(method,**args):
         if item['itemId']==5:cfg.update(startTime=0,endTime=0)
         return dict(serverTime=now+item['itemId']-1,items=[cfg])
     assert method=='HistoryReadRaw'
-    assert args['parameters']['endTime']==now
+    assert args['parameters']['endTime']==now+1
     idx=args['data'][0]['archiveItemId']
     rows=([[now-9000,1.1,0],[now-8000,3.1,0],[now-7000,55,32],[now-2000,0,0]]
         if idx==1 else [[now-9000,False,0],[now-1,True,0]])
