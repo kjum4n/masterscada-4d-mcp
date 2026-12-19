@@ -253,6 +253,25 @@ async def check(work,call):
         selected=await call('runtime_alarm_history',seconds=60,limit=50,min_severity=6)
         assert selected['records'] and all(x['message']=='Bench interlock' for x in selected['records'])
         print('Archived activations and clears',len(journal['records']),'filter verified',flush=True)
+        filters=dict(seconds=60,limit=1,min_severity=6,max_severity=6,contains='INTERLOCK',output='csv_ru')
+        chunks=[]
+        key=None
+        while True:
+            piece=await call('runtime_alarm_journal',**filters,cursor=key)
+            assert piece['connection']=='connected',piece['connection']
+            assert not piece['window']['possibly_more'] and piece['header']==(key is None)
+            assert piece['offset']==len(chunks) and piece['page_rows']==1
+            chunks.append(piece['csv'])
+            key=piece['next_cursor']
+            if not key:break
+        entries=list(csv.DictReader(io.StringIO(''.join(chunks)),delimiter=';'))
+        assert len(entries)==piece['total']>=2
+        assert all(row['message']=='Bench interlock' and row['severity']=='6' for row in entries)
+        assert {'activated','cleared'}<={row['event'] for row in entries}
+        clears=await call('runtime_alarm_journal',event='cleared',max_severity=4)
+        assert clears['rows'] and all(row['event']=='cleared' and row['message']=='Bench threshold'
+                                       and 4000<=row['duration_ms']<=6000 for row in clears['rows'])
+        print('PASS archive journal',len(entries),'CSV pages, lower priority clears',clears['total'],flush=True)
         report=await call('runtime_alarm_summary',seconds=60,page_size=2,pages=8)
         print('Paged event summary',report,flush=True)
         assert report['pages']>=3 and not report['possibly_more'] and report['matched']>=len(journal['records'])

@@ -1733,7 +1733,7 @@ runtime_watch runtime_alarm_trace runtime_history_page runtime_trend_review
 runtime_observation_review runtime_archive_catalog runtime_trend_set runtime_metrics
 runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archive_totals
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
-runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_trend_table runtime_period_preview runtime_change_preview runtime_matrix_preview""".split(),
+runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_alarm_journal runtime_trend_table runtime_period_preview runtime_change_preview runtime_matrix_preview""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_instance_settings_preview native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
@@ -1971,6 +1971,13 @@ def native_instance_settings_preview(expected_revision:str,template_id:StrictInt
                                      targets:list[StrictInt],source:StrictInt|None=None,replace_distinct:StrictBool=False)->dict:
     """Compare selected template parameter IDs across target instances. Optionally copy from one instance. Without source use template values. Protect distinct settings by default. Return an explicit override batch for native_object_plan, not a reset to inheritance."""
     return assets.instance_preview(expected_revision,template_id,parameters,targets,source,replace_distinct)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_alarm_journal(seconds:StrictInt=60,contains:str='',min_severity:StrictInt=0,max_severity:StrictInt=65535,
+                          event:Literal['any','activated','cleared','other']='any',acknowledged:StrictBool|None=None,
+                          limit:StrictInt=50,cursor:str|None=None,output:Literal['rows','csv','csv_ru']='rows')->dict:
+    """Page archived transitions, newest first, from up to 800 recent records on the pinned Runtime. Literal case-insensitive text, inclusive severity and recorded acknowledgement filters are local. Check window.possibly_more even on the last page. No acknowledgements are sent."""
+    return online.alarm_journal(seconds,contains,min_severity,max_severity,event,acknowledged,limit,cursor,output)
 
 if __name__=="__main__":
     main()

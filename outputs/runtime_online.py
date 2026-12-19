@@ -1362,7 +1362,50 @@ def alarm_repeats(rows,window,pages,interval_ms,min_count):
                 groups_over_threshold=hits,assessment='observed' if hits else 'incomplete' if window['possibly_more'] else 'not_observed',
                 scope='Observed distinct activation timestamps in a closed rolling window by full message and severity. Matching labels do not identify devices. Gaps only use unique matched clears.')
 
-def event_window(args,lo,now,limit,min_severity,pages,summary,clock,*,cycles=False,repeats=None):
+def journal_csv(rows,header,localized):
+    import csv,io,unicodedata
+    buf=io.StringIO(newline='')
+    writer=csv.writer(buf,delimiter=';' if localized else ',',quoting=csv.QUOTE_ALL,lineterminator='\r\n')
+    fields=('timestamp','event_ms','event','update_type','severity','message','message_truncated',
+            'archived_active','acknowledged','active_since','duration_ms')
+    if header:writer.writerow(fields)
+    for row in rows:
+        values=dict(row)
+        msg=''.join(c if c.isprintable() else ' ' for c in row['message'])
+        if unicodedata.normalize('NFKC',msg).lstrip().startswith(('=','+','-','@')):msg="'"+msg
+        values['message']=msg
+        writer.writerow(int(values[k]) if type(values[k])==bool else values[k] for k in fields)
+    return buf.getvalue()
+
+def alarm_journal(seconds=60,contains='',min_severity=0,max_severity=65535,event='any',
+                  acknowledged=None,limit=50,cursor=None,output='rows'):
+    require(1<=seconds<=3600 and 1<=limit<=100 and 0<=min_severity<=max_severity<=65535,'invalid journal limits')
+    require(len(contains)<=128 and contains.isprintable() and contains==contains.strip(),'invalid journal text')
+    require(output in ('rows','csv','csv_ru') and event in ('any','activated','cleared','other'),'invalid journal options')
+    p=profile()
+    spec=('journal',seconds,contains,min_severity,max_severity,event,acknowledged,limit,output,p)
+    needle=contains.casefold()
+    def query(args):
+        end=int(datetime.now(timezone.utc).timestamp()*1000)
+        raw=event_window(args,end-seconds*1000,end,100,min_severity,8,False,'local UTC',journal=True)
+        rows=[]
+        for row in raw.pop('records'):
+            if row['severity']>max_severity or (event!='any' and row['event']!=event):continue
+            if acknowledged is not None and row['acknowledged'] is not acknowledged:continue
+            if needle not in row['message'].casefold():continue
+            rows.append(dict(row,message=row['message'][:512],message_truncated=len(row['message'])>512))
+        return dict(window=raw,samples=rows,session=state(p))
+    data=snapshot_page(p,spec,limit,cursor,lambda:observe(p,None,query))
+    if 'samples' in data:
+        rows=data.pop('samples')
+        data.update(page_rows=len(rows),output=output)
+        if output=='rows':data['rows']=rows
+        else:
+            header=data['offset']==0
+            data.update(header=header,csv=journal_csv(rows,header,output=='csv_ru'))
+    return data
+
+def event_window(args,lo,now,limit,min_severity,pages,summary,clock,*,cycles=False,repeats=None,journal=False):
     fields=[dict(name=n,type=t) for n,t in [('Active','BOOL'),('Message','STRING'),('Severity','INT'),
             ('Time','DATE_AND_TIME'),('ActiveTime','DATE_AND_TIME'),('Acked','BOOL'),('UpdateType','STRING')]]
     options=dict(fields=fields,filter='',taskId=0,path='',startTime=lo,endTime=now,
@@ -1388,7 +1431,7 @@ def event_window(args,lo,now,limit,min_severity,pages,summary,clock,*,cycles=Fal
         valid(type(msg)==str and type(severity)==int and type(ts)==int and lo<=ts<=now and type(op)==int)
         if severity<min_severity:continue
         duration=ts-start if op==2 and type(start)==int and 0<start<=ts else None
-        result.append(dict(archived_active=active,message=msg if cycles or summary or repeats is not None else msg[:256],severity=severity,
+        result.append(dict(archived_active=active,message=msg if journal or cycles or summary or repeats is not None else msg[:256],severity=severity,
             timestamp=instant(ts),event_ms=ts,active_since=instant(start) if start else None,acknowledged=acked,
             event={1:'activated',2:'cleared'}.get(op,'other'),update_type=op,duration_ms=duration))
     result.sort(key=lambda item:item['timestamp'],reverse=True)
