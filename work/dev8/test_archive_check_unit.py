@@ -32,4 +32,10 @@ with patch.object(a,'profile',return_value=dict(tags={'A':[1,'REAL']})),patch.ob
         try:a.archive_check(items,window,minimum,gap)
         except a.ToolError:pass
         else:raise AssertionError('invalid request')
+p=dict(tags={'A':[1,'REAL']})
+def index(*_):return 5000,dict(A=(dict(state='indexed',first_ms=4000,last_ms=5000),{}))
+with patch.object(a,'profile',return_value=p),patch.object(a,'observe',side_effect=lambda p,k,q:q({})),patch.object(a,'archive_index',index),patch.object(a,'raw_points',return_value=([pt(4500)],False)):
+    assert a.archive_check([real],1,1,None)['trend_table_arguments']==dict(pens=[dict(tag='A',mode='exact')],seconds=1)
+    assert a.archive_check([real],1,2,None)['trend_table_arguments'] is None
+print('PASS table handoff only on a successful archive check')
 print('PASS archive coverage bridge, batching, unknown types, quality, duplicates, edges and preflight')

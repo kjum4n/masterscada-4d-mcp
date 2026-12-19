@@ -180,6 +180,79 @@ def style_template(rev,trend,pen,targets,fields,target_trend):
     dest=src if target_trend in (None,trend) else Snapshot.model_validate(d.pens(rev,target_trend))
     return copy_style(rev,src,dest,pen,targets,fields)
 
+Role=Annotated[str,Field(pattern='^[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё0-9_]{0,31}$')]
+
+class PenRole(d.p.Strict):
+    pen:Id
+    role:Role
+
+class ThemeItem(d.p.Strict):
+    role:Role
+    style:dict[StyleField,Value]=Field(min_length=1,max_length=5)
+
+def theme_proposal(snapshot,bindings,fields,theme):
+    d.check(1<=len(bindings)<=48 and (fields is None)!=(theme is None),'supply bindings and either fields or theme')
+    d.w.unique([b.pen for b in bindings],48)
+    roles={b.role for b in bindings}
+    d.check(len({r.casefold() for r in roles})==len(bindings),'duplicate role')
+    by_id={r.id:r for r in snapshot.items}
+    d.check(len(by_id)==len(snapshot.items) and all(b.pen in by_id and by_id[b.pen].scope=='project' and
+            by_id[b.pen].path[0]==b.pen and by_id[b.pen].path[3]==snapshot.trend for b in bindings),
+            'select project pens from one trend')
+    if fields is not None:
+        d.check(1<=len(fields)<=5 and len(set(fields))==len(fields)
+                and set(fields)<={'color','thickness','point_size','ticks_y','show_axis'},'invalid style fields')
+        output=[]
+        for b in bindings:
+            row=by_id[b.pen]
+            d.check(all(k in row.values and k not in row.locked for k in fields),'unavailable style field')
+            edit=d.Edit(id=b.pen,kind='pen',fields={k:row.values[k] for k in fields})
+            style=d.validate(d.Batch(items=[edit]))['items'][0]['fields']
+            output.append(dict(role=b.role,style=style))
+        return dict(operation='export',theme=output)
+    d.check(len(theme)==len(roles) and {t.role for t in theme}==roles,'theme must match all roles exactly')
+    styles={t.role:t.style for t in theme}
+    changes=[Patch(id=b.pen,fields=styles[b.role]) for b in bindings]
+    result=preview(snapshot.revision,snapshot.trend,changes,snapshot)
+    result.update(operation='preview',source='editor',bindings=[b.model_dump() for b in bindings])
+    if result['valid']:
+        changed={x['id']:x['after'] for x in result['changes'] if x['field']=='color'}
+        colors={}
+        for r in snapshot.items:
+            if r.values.get('visible') is not True:continue
+            color=changed.get(r.id,r.values.get('color'))
+            if isinstance(color,str):colors.setdefault(color.lower(),[]).append(r.id)
+        for ids in colors.values():
+            if len(ids)>1 and any(i in changed for i in ids):
+                result['warnings'].append(dict(code='same_visible_color',pens=ids))
+    return result
+
+def pen_theme(rev,trend,bindings,fields,theme):
+    source=Snapshot.model_validate(d.pens(rev,trend))
+    d.check(source.revision==rev and source.trend==trend,'unexpected pen revision')
+    return theme_proposal(source,bindings,fields,theme)
+
+def trend_inputs(pens,coverage):
+    types={x['id']:x['type'] for x in coverage.get('signals',[])} if coverage else {}
+    signal_ids=[]
+    skipped=[]
+    mappings=[]
+    for row in pens:
+        i=row['signal']
+        reason=None
+        if not i:reason='unbound_or_indirect'
+        elif row['archive']!='configured':reason=row['archive']
+        elif types.get(i) not in ('BOOL','REAL','LREAL','INT','DINT'):reason='unsupported_type'
+        if reason:
+            skipped.append(dict(pen=row['pen'],reason=reason))
+            continue
+        if i not in signal_ids:signal_ids.append(i)
+        index=signal_ids.index(i)
+        mappings.append(dict(pen=row['pen'],signal=i,batch_index=index//6,input_index=index%6))
+    expected=[dict(id=i,type=types[i]) for i in signal_ids]
+    return dict(runtime_batches=[dict(expected=expected[i:i+6]) for i in range(0,len(expected),6)],
+                pen_inputs=mappings,skipped_pens=skipped,all_inputs_planned=bool(pens) and not skipped)
+
 def trend_review(data,coverage=None):
     rows=data['items']
     findings=[]
@@ -216,6 +289,7 @@ def trend_review(data,coverage=None):
     if not rows:findings.append(dict(code='empty_trend',pens=[]))
     elif all(x['visible'] is False for x in output):findings.append(dict(code='all_hidden',pens=[x['pen'] for x in output]))
     return dict(revision=data['revision'],trend=data['trend'],pens=output,findings=findings,
+                **trend_inputs(output,coverage),
                 scope='Review hints only. Repeated signals and live-only displays may be intentional. No check of archived values.')
 
 def review(rev,trend,screen,read_db):

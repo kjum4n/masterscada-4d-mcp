@@ -693,7 +693,9 @@ def archive_check(expected,seconds,minimum,max_gap_ms):
                 if lo<=hi:points,_=raw_points(args,meta,x.type,lo,hi,True)
                 evidence.update(check_points(points,start,end,minimum,max_gap_ms))
             results.append(evidence)
-        return dict(passed=all(r['passed'] for r in results),checks=results,start=instant(start),end=instant(end),
+        passed=all(r['passed'] for r in results)
+        table=dict(pens=[dict(tag=t,mode='exact') for t in tags],seconds=seconds) if passed else None
+        return dict(passed=passed,checks=results,start=instant(start),end=instant(end),trend_table_arguments=table,
                     min_good=minimum,max_gap_ms=max_gap_ms,scope='Approved signal IDs and types only. No revision identity, interpolation or source freshness inference.')
     return observe(p,None,query)
 

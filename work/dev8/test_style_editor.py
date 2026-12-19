@@ -24,6 +24,11 @@ async def run(rev,trend,screen):
         style=dict(thickness=4,point_size=6)
         first=await apply(rev,dict(items=[dict(id=a,kind='pen',fields=style)]))
         before=await read(first)
+        mapping=[dict(pen=a,role='Main'),dict(pen=b,role='Reserve')]
+        exported=await call('native_pen_theme',expected_revision=first,trend=trend,bindings=mapping,fields=list(style))
+        assert exported['theme'][0]==dict(role='Main',style=style)
+        other=exported['theme'][1]['style']
+        assert other!=style and set(other)==set(style)
         args=dict(trend=trend,pen=a,targets=[b,c],fields=list(style))
         preview=await call('native_pen_style_preview',expected_revision=first,**args)
         assert preview['valid'] and preview['batch'] and preview['style']==style,preview
@@ -36,7 +41,16 @@ async def run(rev,trend,screen):
         repeat=await call('native_pen_style_preview',expected_revision=child,**args)
         assert not repeat['changes'] and repeat['batch'] is None
         await call('native_restore_plan',expected_revision=child,target_revision=rev,error='direct parent or child')
-        for active,parent,expected in [(child,first,before),(first,rev,original)]:
+        remap=dict(trend=trend,bindings=[dict(pen=c,role='Reserve'),dict(pen=b,role='Main')],theme=exported['theme'])
+        proposed=await call('native_pen_theme',expected_revision=child,**remap)
+        assert proposed['valid'] and proposed['batch'] and not proposed['confirmations']
+        themed=await apply(child,proposed['batch'])
+        reopened=await read(themed)
+        assert reopened[:2]==after[:2] and reopened[2]==dict(after[2],values=dict(after[2]['values'],**other))
+        again=await call('native_pen_theme',expected_revision=themed,**remap)
+        assert not again['changes'] and not again['batch']
+        print('PASS role remapping, retained pen bindings, reopen and no-op',flush=True)
+        for active,parent,expected in [(themed,child,after),(child,first,before),(first,rev,original)]:
             restore=dict(expected_revision=active,target_revision=parent)
             token=await call('native_restore_plan',**restore)
             assert (await call('native_restore_apply',**restore,plan_id=token['plan_id']))['switched']

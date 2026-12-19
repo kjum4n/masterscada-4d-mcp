@@ -19,4 +19,17 @@ assert codes(review([pen(1,3),pen(2,4,False)],coverage))==['archive_no_direct_pi
 try:review([pen(1,3)],dict(consumers=[]))
 except p.d.p.ToolError:pass
 else:raise AssertionError('incorrect screen accepted')
+rows=[pen(k,k+20) for k in range(1,9)]+[pen(9,21,False)]
+coverage=dict(consumers=[dict(widget=9,signal=x['values']['source_id'],status='configured') for x in rows],
+              signals=[dict(id=k+20,type='BOOL') for k in range(1,9)])
+plan=review(rows,coverage)
+assert plan['all_inputs_planned'] and [len(x['expected']) for x in plan['runtime_batches']]==[6,2]
+assert plan['pen_inputs'][-1]==dict(pen=9,signal=21,batch_index=0,input_index=0)
+assert plan['pen_inputs'][-2]==dict(pen=8,signal=28,batch_index=1,input_index=1)
+coverage['signals'][1]['type']='STRING'
+coverage['consumers'][2]['status']='disabled'
+plan=review(rows,coverage)
+assert not plan['all_inputs_planned'] and [x['reason'] for x in plan['skipped_pens']]==['unsupported_type','disabled']
+assert not review(rows)['runtime_batches'] and not review([])['all_inputs_planned']
+print('PASS hidden and duplicate pen mapping, disabled, unsupported and unchecked signals')
 print('PASS color and signal conflicts, archives, manual ranges, hidden and missing pens')

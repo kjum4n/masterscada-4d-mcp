@@ -1722,7 +1722,7 @@ def native_pen_style_preview(expected_revision:str,trend:StrictInt,pen:StrictInt
 
 @server.tool(annotations=READ_ONLY)
 def native_trend_review(expected_revision:str,trend:StrictInt,screen:StrictInt|None=None)->dict:
-    """Review direct pen sources, color collisions, visibility and manual axis ranges. Optionally supply the owning screen ID to cross-check stored archive settings."""
+    """Review direct pen sources, color collisions, visibility and manual axis ranges. Supply the owning screen ID to cross-check stored archive settings and prepare runtime_batches for runtime_archive_check. Includes hidden pens."""
     return pen_preview.review(expected_revision,trend,screen,read_db)
 
 # Deliberately explicit. Newly added tools are never exposed in a restricted profile by default.
@@ -1737,7 +1737,7 @@ runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_ala
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
 native_report_catalog native_report_read native_report_sources native_report_binding_check native_report_reference_check native_report_filter_review native_report_compare native_report_audit
-native_screen_bindings native_popup_routes native_screen_pair_suggest native_screen_pattern_preview native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
+native_screen_bindings native_popup_routes native_screen_pair_suggest native_screen_pattern_preview native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_pen_theme native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
 modbus_map_check modbus_map_compare modbus_table_review modbus_readdress_preview""".split()
 }
 
@@ -1776,7 +1776,7 @@ def runtime_alarm_check(expected:list[online.AlarmExpectation],seconds:StrictInt
 
 @server.tool(annotations=READ_ONLY)
 def runtime_archive_check(expected:list[online.ArchiveInput],seconds:StrictInt=60,min_good:StrictInt=1,max_gap_ms:StrictInt|None=None)->dict:
-    """Check one runtime_batches entry from native_archive_coverage against up to 6 approved IDs and types. Count good unique samples and optionally enforce a gap bound including both window edges. No sample values returned."""
+    """Check a runtime_batches entry from native_archive_coverage or native_trend_review against 1..6 approved IDs and types. Count good unique samples and enforce an optional gap limit including edges. On success return trend_table_arguments for a separate read of the latest interval."""
     return online.archive_check(expected,seconds,min_good,max_gap_ms)
 
 @server.tool(annotations=READ_ONLY)
@@ -1853,6 +1853,12 @@ def runtime_trend_table(pens:list[online.TablePen],seconds:StrictInt=60,step_ms:
                         limit:StrictInt=50,cursor:str|None=None,output:Literal['rows','csv','csv_ru']='rows')->dict:
     """Page a pinned archive table for 1..6 approved tags. Use exact sample times or a fixed step in ms. Pen modes exact, step or numeric line. Estimated cells carry anchor times. CSV is returned inline, with a header only on the first page. csv_ru uses semicolons and decimal commas. Reuse the same settings with next_cursor."""
     return online.trend_table(pens,seconds,step_ms,max_gap_ms,limit,cursor,output)
+
+@server.tool(annotations=READ_ONLY)
+def native_pen_theme(expected_revision:str,trend:StrictInt,bindings:list[pen_preview.PenRole],
+                     fields:list[pen_preview.StyleField]|None=None,theme:list[pen_preview.ThemeItem]|None=None)->dict:
+    """Pass explicit pen/role bindings and either fields to export reusable presentation styles without signal IDs or theme to preview a role-based batch. Only local project pens. No writes."""
+    return pen_preview.pen_theme(expected_revision,trend,bindings,fields,theme)
 
 if __name__=="__main__":
     main()

@@ -7,7 +7,7 @@ import masterscada_mcp as ms
 import client
 s=ms.store
 from test_pen_editor import request
-async def run(rev,ids,template,screen):
+async def run(rev,ids,template,screen,trend):
     async with client.connect() as (_,call):
         async def read(version):
             return (await call('native_signal_archives',expected_revision=version,ids=ids))['signals']
@@ -36,6 +36,11 @@ async def run(rev,ids,template,screen):
         uses=await coverage(updated)
         assert uses['counts']==dict(configured=1,disabled=2) and ids[2] not in uses['disabled_ids'],uses
         assert not uses['all_inputs_planned'] and uses['runtime_batches']==[dict(expected=[dict(id=ids[2],type=rows[2]['type'])])]
+        diagnostic=await call('native_trend_review',expected_revision=updated,screen=screen,trend=trend)
+        assert not diagnostic['all_inputs_planned'] and diagnostic['runtime_batches']==uses['runtime_batches']
+        assert [x['signal'] for x in diagnostic['pen_inputs']]==[ids[2]]
+        assert [x['reason'] for x in diagnostic['skipped_pens']]==['disabled','disabled']
+        print('PASS pen to archive batch and two disabled inputs',flush=True)
         print('PASS trend coverage before and after',original['counts'],uses['counts'],flush=True)
         assert rows[0]==old[0] and all(x['enabled'] and x['template']==template for x in rows)
         assert [x['tracked_links'] for x in rows]==[x['tracked_links'] for x in old]
@@ -50,7 +55,7 @@ async def run(rev,ids,template,screen):
         assert (await call('native_restore_apply',**restore,plan_id=undo['plan_id']))['switched']
         assert await read(rev)==old
         print('PASS archive assignment, flag, reopen, journal, no-op and restore',flush=True)
-        return updated,uses['runtime_batches'][0]
+        return updated,diagnostic['runtime_batches'][0]
 
 async def check_runtime(folder,outputs,batch):
     import time
@@ -72,6 +77,12 @@ async def check_runtime(folder,outputs,batch):
             evidence=await call('runtime_archive_check',**batch,seconds=30,min_good=2)
             print('Trend source in saved revision',evidence.get('checks'),flush=True)
             assert evidence['passed'] and evidence['checks'][0]['alias']=='Fault'
+            table=await call('runtime_trend_table',**evidence['trend_table_arguments'])
+            assert set(table['pens'])=={'Fault'} and table['total']>=2
+            values=[r['cells']['Fault'] for r in table['rows']]
+            assert all(r['origin']=='exact' and r['usable'] for r in values)
+            assert {r['value'] for r in values}=={True,False}
+            print('PASS one saved pen to exact table rows',len(values),'both BOOL states',flush=True)
             result=work.result()
             assert result['stopped'] and result['imitation'] and not result['tag_writes']
             assert (await call('runtime_archive_check',**batch))==dict(connection='disconnected')
@@ -104,7 +115,8 @@ with s.editor_lock():
             shutil.copytree(stage/'Examples',folder)
             receipt=json.dumps(dict(revision=rev,files={x:s.sha(stage/'Examples'/x) for x in s.FILES},parent=None,rows=[]))
             for name in (rev+'.json','active.json'):(lab/'native'/name).write_text(receipt)
-            child,batch=asyncio.run(run(rev,ids,template,verified['results'][2]['id']))
+            trend=next(x['id'] for x in verified['results'][4] if x['kind']=='trend')
+            child,batch=asyncio.run(run(rev,ids,template,verified['results'][2]['id'],trend))
             if '--runtime' in sys.argv:
                 if os.getenv('MS4D_TRUSTED_TEST_HOST')!='1':raise RuntimeError('Trusted host opt-in required')
                 import native_design as design
