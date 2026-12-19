@@ -1766,7 +1766,7 @@ native_library native_library_browse native_programs native_signal_archives nati
     'reports':_COMMON_OFFLINE+"""demo_rollback demo_report_preview demo_report_list demo_report_read demo_report_plan demo_report_apply demo_report_pdf
 native_screen_report_check native_screen_bindings native_report_read native_report_template native_report_edit_plan native_report_edit_apply native_report_catalog native_report_sources
 native_period_plan native_period_apply native_period_read archive_items archive_period archive_export
-native_matrix_plan native_matrix_apply native_matrix_read archive_matrix archive_matrix_export
+native_matrix_plan native_matrix_apply native_matrix_read archive_matrix archive_instance_matrix archive_matrix_export
 native_report_compare native_report_batch_plan native_report_batch_apply native_report_audit native_report_replace_preview
 native_report_reference_check native_report_template_preview native_report_binding_check native_report_rewire_plan native_report_rewire_apply
 native_report_filter_review native_report_processing_check native_report_flow_plan native_report_flow_apply
@@ -2067,14 +2067,19 @@ def native_screen_report_check(expected_revision:str,screen:StrictInt,report:Str
 
 @server.tool(annotations=READ_ONLY)
 def native_instance_archive_map(expected_revision:str,template_id:StrictInt,ids:list[StrictInt],instances:list[StrictInt],
-                                archive:str|None=None)->dict:
-    """Build a proposed diagnostic profile for selected direct scalar template fields and instance IDs. Optionally check exact keys in a closed local SQLite archive. No connection or profile changes."""
-    return design.instance_map(expected_revision,template_id,ids,instances,archive)
+                                archive:str|None=None,audit:design.InstanceWindow|None=None)->dict:
+    """Build a proposed diagnostic profile for selected direct scalar template fields and instance IDs. Optionally check exact keys in a closed local SQLite archive. Optional audit checks stored samples and gap limits over inclusive UTC milliseconds. No connection or profile changes."""
+    return design.instance_map(expected_revision,template_id,ids,instances,archive,audit)
 
 @server.tool(annotations=READ_ONLY)
 def runtime_quality_review(tags:list[str],seconds:StrictInt=2,stale_ms:StrictInt=2000)->dict:
     """Review raw and inferred status, missing values, transitions and timestamp age for 1..8 allowed aliases over 1..5 seconds. Does not infer PLC connectivity."""
     return online.quality_review(tags,seconds,stale_ms)
+
+@server.tool(annotations=READ_ONLY)
+def archive_instance_matrix(archive:str,archive_sha256:str,table:matrix.InstanceTable,period:periods.Period)->dict:
+    """Read a pinned closed archive. Resolve unique instance_id and exact field pairs for a shift, day or month. Pass form and report_id to archive_matrix_export. Labels and units are supplied by the caller."""
+    return matrix.instance_pivot(archive,archive_sha256,table,period)
 
 if __name__=="__main__":
     main()

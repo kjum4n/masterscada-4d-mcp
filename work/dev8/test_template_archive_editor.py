@@ -76,6 +76,8 @@ async def observe_archive(source,counter,devices,batch,control,raw_signal,origin
                 assert max(histories['PumpAFlowRate'])>max(histories['PumpBFlowRate'])
                 print('PASS independent instance archives and four matching trend counts',
                       [r['records'] for r in checked['checks']],flush=True)
+                window=dict(start_ms=checked['start_ms'],end_ms=checked['end_ms'],min_good=2)
+                counts={r['alias']:r['records'] for r in checked['checks']}
                 baseline=dict(expected=[dict(id=control['id'],type=control['type'])])
                 checked=await call('runtime_archive_check',**baseline,seconds=30,min_good=2,end_ms=checked['end_ms'])
                 assert checked['passed']
@@ -102,6 +104,7 @@ async def observe_archive(source,counter,devices,batch,control,raw_signal,origin
                 archives.mkdir(exist_ok=True)
                 shutil.copyfile(s.local(folder/'bench'/'data.db'),archives/'station.db')
                 print('PASS closed database matches all four live history prefixes, stopped without tag writes',flush=True)
+                return window,counts
 
 async def run(rev,archive,lab,signals):
     counter=signals['ScanNo']
@@ -230,9 +233,14 @@ async def run(rev,archive,lab,signals):
             assert mapping['all_selected'] and not mapping['checked_catalog']
             assert sorted(x['id'] for x in mapping['runtime_batches'][0]['expected'])==sorted(saved['parameters'])
             print('PASS prepared profile for four report inputs',flush=True)
-            await observe_archive(lab/'native'/child/'Examples',counter,devices,batch,signals['Level'],signals['Raw'],
+            window,counts=await observe_archive(lab/'native'/child/'Examples',counter,devices,batch,signals['Level'],signals['Raw'],
                                   origins,mapping['profile_fragment'])
-            matched=await call('native_instance_archive_map',**query,archive='station')
+            matched=await call('native_instance_archive_map',**query,archive='station',audit=window)
+            actual={r['alias']:r['evidence']['unique_good'] for r in matched['bindings']}
+            assert matched['passed'] and actual==counts,(matched['bindings'],counts)
+            print('PASS closed vs Runtime counts by alias',actual,flush=True)
+            strict=await call('native_instance_archive_map',**query,archive='station',audit=dict(window,max_gap_ms=100))
+            assert not strict['passed'] and all('gap_over_limit' in r['evidence']['issues'] for r in strict['bindings'])
             assert matched['checked_catalog'] and matched['profile_fragment']==mapping['profile_fragment']
             assert matched['all_selected'] and len({x['archive_id'] for x in matched['bindings']})==4
             print('PASS four unique archive keys confirmed using a closed copy',flush=True)

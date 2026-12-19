@@ -779,7 +779,58 @@ def map_fields(rows,owners,fields,archive_rows=None):
                 runtime_batches=[dict(expected=inputs[i:i+6]) for i in range(0,len(inputs),6)],
                 scope='Direct instance fields. Check exact paths in GetVariableInfo. Matching archive keys do not prove revision identity, units or samples. No profile changes.')
 
-def instance_map(rev,template,ids,instances,archive=None):
+class InstanceWindow(p.Strict):
+    start_ms:StrictInt=Field(ge=1,lt=253402300800000)
+    end_ms:StrictInt=Field(ge=1,lt=253402300800000)
+    min_good:StrictInt=Field(default=1,ge=1,le=500000)
+    max_gap_ms:StrictInt|None=Field(default=None,ge=1,le=2678400000)
+
+def field_evidence(db,key,window,budget):
+    # Both UTC millisecond endpoints included, as in runtime_archive_check.
+    origin=p.ticks(p.datetime(1970,1,1,tzinfo=p.timezone.utc))
+    start=origin+window.start_ms*10000
+    stop=origin+(window.end_ms+1)*10000
+    rows=db.execute("""select source_time,status_code,value from data_raw
+        where archive_itemid=? and layer=0 and source_time>=? and source_time<?
+        order by source_time limit ?""",(key,start,stop,budget[0]+1))
+    count=bad=duplicates=unique=0
+    first=last=previous=None
+    widest=0
+    for t,status,value in rows:
+        budget[0]-=1
+        check(budget[0]>=0,'audit exceeds 500000 samples')
+        check(type(t) is int and start<=t<stop,'invalid archive timestamp')
+        count+=1
+        duplicates+=int(t==previous)
+        previous=t
+        if type(status) is not int or status!=0 or type(value) not in (float,int) or not isfinite(value):
+            bad+=1
+            continue
+        if t==last:continue
+        if first is None:first=t
+        else:widest=max(widest,t-last)
+        last=t
+        unique+=1
+    skipped=db.execute("""select 1 from skipped_data_regions where archive_itemid=?
+        and layer=0 and t_start<? and t_end>=? limit 1""",(key,stop,start)).fetchone() is not None
+    gaps=None if first is None else dict(leading=(first-start)/10000,
+        internal=widest/10000 if unique>1 else None,trailing=max(0,(stop-10000-last)/10000))
+    issues=[]
+    if unique<window.min_good:issues.append('insufficient_good')
+    if bad:issues.append('invalid_samples')
+    if duplicates:issues.append('duplicate_timestamps')
+    if skipped:issues.append('skipped_regions')
+    if window.max_gap_ms is not None and gaps and any(v is not None and v>window.max_gap_ms for v in gaps.values()):
+        issues.append('gap_over_limit')
+    return dict(records=count,unique_good=unique,invalid=bad,duplicates=duplicates,skipped=skipped,
+                first_ms=None if first is None else (first-origin)//10000,
+                last_ms=None if last is None else (last-origin)//10000,
+                gaps_ms=gaps,issues=issues,passed=not issues)
+
+def instance_map(rev,template,ids,instances,archive=None,audit=None):
+    if audit is not None:
+        check(archive is not None and 0<=audit.end_ms-audit.start_ms<2678400000,
+              'audit needs a closed archive and up to 31 days inclusive')
     w.unique(instances,32)
     w.unique(ids,16)
     check(len(ids)*len(instances)<=32,'select up to 32 instance fields')
@@ -796,14 +847,26 @@ def instance_map(rev,template,ids,instances,archive=None):
                 for field in fields:
                     found=db.execute('select id from items where itemid=? and path=? collate binary limit 2',(owner,field))
                     matched[owner,field]=[row[0] for row in found]
-            return dict(matches=matched)
+            proof={}
+            if audit is not None:
+                budget=[500000]
+                for key,keys in matched.items():
+                    if len(keys)!=1:continue
+                    check(type(keys[0]) is int and keys[0]>0,'invalid archive key')
+                    proof[key]=field_evidence(db,keys[0],audit,budget)
+            return dict(matches=matched,proof=proof)
         with store.editor_lock():
             current=w.info(w.active(rev))['project_guid']
             saved=p.archive_read(p.archive_file(archive),match)
             check(str(saved['project_guid']).lower()==current.lower(),'different archive project')
             records=saved['matches']
             checksum=saved['archive_sha256']
-    return dict(revision=rev,template_id=template,archive_sha256=checksum,**map_fields(rows,instances,fields,records))
+    result=dict(revision=rev,template_id=template,archive_sha256=checksum,**map_fields(rows,instances,fields,records))
+    if audit is not None:
+        for x in result['bindings']:
+            x['evidence']=saved['proof'][x['instance'],x['field']] if x['state']=='matched' else dict(passed=False,issues=[x['state']])
+        result.update(audit=audit.model_dump(),passed=all(x['evidence']['passed'] for x in result['bindings']))
+    return result
 
 def template_archive_rows(request,rows,info):
     params={x['id']:x for x in info['template']['parameters']}

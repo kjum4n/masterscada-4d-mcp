@@ -312,7 +312,7 @@ def inline_matrix(result,output):
             for k,raw in data.items()}
 
 
-def pivot(key,form):
+def pivot_data(db,form):
     validate(form.table)
     a,b=p.bounds(form.period)
     start,end=p.ticks(a),p.ticks(b)
@@ -332,10 +332,55 @@ def pivot(key,form):
         return dict(name=form.table.name,title=form.table.title,measures=[m.model_dump() for m in measures],
             start=a.isoformat(),end_exclusive=b.isoformat(),labels=labels,kind=form.period.kind,rows=all_rows,
             groups=[dict(name=rs[0]['group'],**rollup(rs,measures)) for rs in groups.values()],total=rollup(all_rows,measures))
-    result=p.archive_read(p.archive_file(key),read)
+    return read(db)
+
+def pivot(key,form):
+    result=p.archive_read(p.archive_file(key),lambda db:pivot_data(db,form))
     result['report_id']=signature([store.VERSION,form.model_dump(),result['archive_sha256']])
     return result
 
+class FieldMeasure(Measure):
+    field:str=Field(pattern=r'^[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё_0-9]{0,63}$')
+
+class InstanceRow(p.Strict):
+    instance_id:StrictInt=Field(gt=0,lt=2**63)
+    group:str=Field(min_length=1,max_length=32)
+    name:str=Field(min_length=1,max_length=20)
+
+class InstanceTable(p.Strict):
+    name:str
+    title:str=Field(min_length=1,max_length=48)
+    measures:list[FieldMeasure]=Field(min_length=1,max_length=4)
+    rows:list[InstanceRow]=Field(min_length=1,max_length=12)
+
+def instance_pivot(key,archive_sha256,table,period):
+    check(len({r.instance_id for r in table.rows})==len(table.rows),'duplicate instance')
+    check(len({v.field for v in table.measures})==len(table.measures),'duplicate field')
+    path=p.archive_file(key)
+    check(len(archive_sha256)==64,'expected archive SHA256')
+    def read(db):
+        check(any(c[1].lower()=='path' for c in db.execute('pragma table_info(items)')),'archive lacks field paths')
+        equipment=[]
+        for row in table.rows:
+            ids=[]
+            for v in table.measures:
+                found=db.execute('select id from items where itemid=? and path=? collate binary limit 2',
+                                 (row.instance_id,v.field)).fetchall()
+                check(len(found)==1 and type(found[0][0]) is int and found[0][0]>0,
+                      f'expected a unique archive key for {row.instance_id}.{v.field}')
+                item=found[0][0]
+                check(len(db.execute('select id from items where id=? limit 2',(item,)).fetchall())==1,
+                      'duplicate archive ID')
+                ids.append(item)
+            equipment.append(Equipment(group=row.group,name=row.name,ids=ids))
+        measures=[Measure(**v.model_dump(exclude={'field'})) for v in table.measures]
+        form=Form(period=period,table=Matrix(name=table.name,title=table.title,measures=measures,rows=equipment))
+        return dict(pivot_data(db,form),form=form.model_dump())
+    result=p.archive_read(path,read)
+    check(result['archive_sha256']==archive_sha256,'archive changed')
+    result['report_id']=signature([store.VERSION,result['form'],archive_sha256])
+    result['fields']=[m.field for m in table.measures]
+    return result
 
 def fixture(spec):
     tags=[dict(name='ScanNo',type='INT',value='0')]
