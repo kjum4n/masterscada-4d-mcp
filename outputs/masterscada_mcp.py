@@ -1644,5 +1644,15 @@ def native_report_rewire_apply(expected_revision:str,report:StrictInt,moves:list
     """Apply verified archive column connections as one offline revision. Does not write archive samples, schedule reports or deploy."""
     return workspace.rewire_report(expected_revision,report,moves,plan_id)
 
+@server.tool(annotations=READ_ONLY)
+def runtime_archive_compare(tags:list[str],seconds:StrictInt=2)->dict:
+    """Compare recent live observations of 1..4 aliases with archive records by exact source timestamp within one verified local session. Keep unknown quality distinct. No writes."""
+    return online.archive_compare(tags,seconds)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_threshold_review(tag:str,direction:Literal['high','low'],threshold:StrictInt|StrictFloat,reset:StrictInt|StrictFloat,seconds:StrictInt=60,max_gap_ms:StrictInt=2000,min_span_ms:StrictInt=0)->dict:
+    """Find historical high or low excursions using separate entry and reset levels. Unknown quality, duplicate times and gaps split observations. No changes to alarms or tags."""
+    return online.threshold_review(tag,direction,threshold,reset,seconds,max_gap_ms,min_span_ms)
+
 if __name__=="__main__":
     report_clock.serve(server)

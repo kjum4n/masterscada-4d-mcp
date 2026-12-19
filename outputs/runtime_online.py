@@ -195,12 +195,12 @@ def watch(tags,seconds=2,stale_ms=500):
     require(1<=seconds<=5,'invalid seconds')
     return _collect(tags,12,stale_ms,seconds)
 
-def _collect(tags,samples,stale_ms,seconds):
+def _collect(tags,samples,stale_ms,seconds,*,compare=False):
     p=profile()
     require(1<=len(tags)<=16 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),'select unique allowed aliases')
     require(1<=samples<=12 and 1<=stale_ms<=86400000,'invalid samples or stale_ms')
     requested=tags[:]
-    markers=p.get('confirmations',{}) if seconds else {}
+    markers=p.get('confirmations',{}) if seconds and not compare else {}
     tags=list(dict.fromkeys(tags+[markers[k] for k in tags if k in markers]))
     def query(args):
         items=[dict(itemId=p['tags'][t][0],type=p['tags'][t][1],taskId=0,path='',clientHandle=i+1,
@@ -231,6 +231,8 @@ def _collect(tags,samples,stale_ms,seconds):
             points=[point(r,typ,now,stale_ms) for r in rows[i]]
             result[t]=dict(type=typ,monitored_item_status=codes[i],samples=points,
                 state='rejected' if codes[i] else 'observed' if points else 'no_data')
+        if compare:
+            return compare_archive(p,requested,result,dict(sessionId=args['sessionId']),now)
         if seconds:
             result={k:evidence(result[k],result.get(markers.get(k)),stale_ms) for k in requested}
         return dict(server_utc=instant(now) if now else None,tags=result)
@@ -783,3 +785,109 @@ def archive_totals(tags,seconds,max_gap_ms,rates_per_hour):
         return dict(start_utc=instant(start),end_utc=instant(end),max_gap_ms=max_gap_ms,tags=totals,
             scope='Covered intervals only. Numeric trapezoids, BOOL left hold. Rate aliases assume units per hour.')
     return observe(p,None,query)
+
+def align_samples(live,archived):
+    """Do not infer a match from nearby times, absent quality or equal sample counts."""
+    from collections import Counter,defaultdict
+    index=defaultdict(list)
+    counts=Counter()
+    for value in archived:index[value['source_ms']].append(value)
+    repeated=Counter(x['source_ms'] for x in live)
+    examples=[]
+    for sample in live:
+        t=sample['source_ms']
+        records=index.get(t,[])
+        record=records[0] if len(records)==1 else None
+        if t is None:state='no_timestamp'
+        elif repeated[t]>1 or len(records)>1:state='ambiguous'
+        elif not records:state='no_exact_record'
+        elif sample['value'] is None or record['value'] is None:state='null_value'
+        elif 'nonzero' in (sample['quality'],record['quality']):state='nonzero_quality'
+        else:
+            state='equal' if sample['value']==record['value'] else 'different'
+            if 'unknown' in (sample['quality'],record['quality']):state+='_quality_unknown'
+        counts[state]+=1
+        if record is not None and repeated[t]==1 and t is not None:
+            examples.append(dict(source_utc=sample['source_utc'],state=state,live=sample['value'],
+                archived=record['value'],live_quality=sample['quality_code'],archive_quality=record['quality_code']))
+    examples.sort(key=lambda x:not x['state'].startswith('different'))
+    return dict(live_samples=len(live),archive_samples=len(archived),counts=dict(counts),exact_pairs=len(examples),
+                examples=examples[:8],examples_truncated=len(examples)>8)
+
+def compare_archive(p,tags,live,args,now):
+    end,info=archive_index(p,tags,args)
+    if now is not None and end<now:raise Fault('clock_skew')
+    start=end-30000
+    out={}
+    for tag,(record,meta) in info.items():
+        entry=live[tag]
+        points=[]
+        if record['state']=='indexed' and record['first_ms']<=end and record['last_ms']>=start:
+            points,_=raw_points(args,meta,record['type'],max(start,record['first_ms']),end,True)
+        out[tag]=dict(monitor=entry['state'],archive=record['state'],
+                      **align_samples(entry['samples'],points))
+    return dict(start_utc=instant(start),end_utc=instant(end),tags=out,
+                scope='Up to 128 latest live samples, 30 s archive, exact source timestamps only. Missing pairs may reflect archive settings or delay.')
+
+def archive_compare(tags,seconds):
+    require(1<=seconds<=5 and 1<=len(tags)<=4,'select 1..4 tags for 1..5 seconds')
+    return _collect(tags,1,2000,seconds,compare=True)
+
+def excursions(points,direction,threshold,reset,max_gap_ms,min_span_ms):
+    """Split at uncertain data. A span covers first to last observed active point only."""
+    from collections import Counter
+    stamps=Counter(x['source_ms'] for x in points)
+    current=None
+    periods=[]
+    state='unknown'
+    previous=None
+    rejected=gaps=0
+    def close(reason,end=None):
+        nonlocal current,state
+        if current is not None:
+            current.update(end_reason=reason,clear_ms=end,observed_span_ms=current['last_ms']-current['first_ms'])
+            periods.append(current)
+            current=None
+        state='unknown'
+    high=direction=='high'
+    for row in points:
+        t,v=row['source_ms'],row['value']
+        if previous is not None and t-previous>max_gap_ms:
+            close('gap')
+            gaps+=1
+        if stamps[t]>1 or row['quality']!='good' or v is None:
+            close('duplicate_time' if stamps[t]>1 else 'invalid_sample')
+            rejected+=1
+            previous=None
+            continue
+        previous=t
+        reached=v>=threshold if high else v<=threshold
+        cleared=v<=reset if high else v>=reset
+        if cleared:
+            close('reset',t)
+            state='normal'
+        elif current is not None:
+            current.update(last_ms=t,extreme=(max if high else min)(current['extreme'],v),samples=current['samples']+1)
+        elif reached:
+            current=dict(first_ms=t,last_ms=t,extreme=v,samples=1,start_uncertain=state=='unknown')
+            state='active'
+    final=state
+    close('window_end')
+    matches=[x for x in periods if x['observed_span_ms']>=min_span_ms]
+    return dict(direction=direction,threshold=threshold,reset=reset,min_span_ms=min_span_ms,max_gap_ms=max_gap_ms,
+                rejected_samples=rejected,gaps=gaps,total=len(periods),matched=len(matches),last_sample_state=final,
+                longest_observed_ms=max((x['observed_span_ms'] for x in periods),default=None),
+                periods=matches[-50:],truncated=len(matches)>50,
+                scope='Historical samples only. No interpolation, no active alarm or equipment state inferred.')
+
+def threshold_review(tag,direction,threshold,reset,seconds,max_gap_ms,min_span_ms):
+    p=profile()
+    require(tag in p['tags'] and p['tags'][tag][1]!='BOOL','select an allowed numeric alias')
+    require(all(type(x) in (int,float) and -1e100<=x<=1e100 for x in (threshold,reset)) and
+            ((direction=='high' and reset<threshold) or (direction=='low' and reset>threshold)),'invalid hysteresis')
+    require(1<=seconds<=300 and 1<=max_gap_ms<=300000 and 0<=min_span_ms<=seconds*1000,'invalid time bounds')
+    data=history(tag,seconds,paged=True)
+    if data['connection']!='connected':return data
+    data.pop('session')
+    rows=data.pop('samples')
+    return dict(data,records=len(rows),**excursions(rows,direction,threshold,reset,max_gap_ms,min_span_ms))

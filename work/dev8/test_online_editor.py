@@ -189,10 +189,25 @@ async def check(work,call):
         assert values['Fault']['on_ms']>0 and values['Fault']['off_ms']>0
         assert all(v['covered_ms']+sum(v['excluded_ms'].values())==20000 for v in values.values())
         print('PASS archive totals and excluded intervals',flush=True)
+        alignment=await call('runtime_archive_compare',tags=chosen,seconds=3)
+        print('Exact time alignment', {k:x['counts'] for k,x in alignment.get('tags',{}).items()},flush=True)
+        assert alignment['connection']=='connected',alignment
+        for key in ['Level','Raw']:
+            x=alignment['tags'][key]
+            assert x['exact_pairs'] and sum(x['counts'].values())==x['live_samples']
+            assert all(item['state'].startswith('equal') and item['archived']==item['live'] for item in x['examples'])
+        assert not alignment['tags']['Frozen']['exact_pairs']
+        review=await call('runtime_threshold_review',tag='Level',direction='high',threshold=600,reset=350,seconds=30)
+        assert review['connection']=='connected' and review['periods'],review
+        period=next(x for x in review['periods'] if x['end_reason']=='reset')
+        assert period['extreme']>=600 and period['clear_ms']>period['last_ms'] and period['observed_span_ms']>0
+        print('PASS observed high period',period,flush=True)
+        await call('runtime_threshold_review',tag='Fault',direction='low',threshold=0,reset=1,error='numeric alias')
         stale=(await call('runtime_history_page',**args))['next_cursor']
         print('Shutdown',work.result(),flush=True)
         assert (await call('runtime_status'))['connection']=='disconnected'
         assert (await call('runtime_read',tags=['Level']))=={'connection':'disconnected'}
+        assert (await call('runtime_archive_compare',tags=['Level']))=={'connection':'disconnected'}
         assert (await call('runtime_history_page',**args,cursor=stale))=={'connection':'disconnected'}
         print('PASS same stdio session detected stopped Runtime, no cached values')
 
