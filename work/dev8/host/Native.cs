@@ -21,7 +21,7 @@ using MasterSCADA.Scheme.Services.ValueType;
 
 using MasterSCADA.Scheme.Services;
 using MasterSCADA.Scheme.Types;
-record NativeReq(string job,long id,long target,string value,string expected,long[] programs=null,Alter[] operations=null,LogicQuery logic=null,AssetReq assets=null,PeriodRequest period=null,MatrixRequest matrix=null,ExistingRequest existing=null,ExistingRequest[] bundle=null,bool tolerate=false,DesignRequest design=null,PenChange pen_change=null,ArchiveChoice[] signal_archives=null,AlarmInput alarms=null,DisplayBatch displays=null,ReportWires report_wires=null);
+record NativeReq(string job,long id,long target,string value,string expected,long[] programs=null,Alter[] operations=null,LogicQuery logic=null,AssetReq assets=null,PeriodRequest period=null,MatrixRequest matrix=null,ExistingRequest existing=null,ExistingRequest[] bundle=null,bool tolerate=false,DesignRequest design=null,PenChange pen_change=null,ArchiveChoice[] signal_archives=null,AlarmInput alarms=null,DisplayBatch displays=null,ReportWires report_wires=null,AnalogChoice[] analog=null);
 partial class Probe {
     static object Native(string bin,string lab){
         var r=JsonSerializer.Deserialize<NativeReq>(Console.In.ReadToEnd());
@@ -34,6 +34,11 @@ partial class Probe {
         var service=store.StoreService;
         using var project=service.OpenProject();
         Guard(project.Name==name && !service.OpenedAsReadOnly,"project state");
+        if(r.analog!=null){
+            var result=AnalogSettings(project.RootItem,r.analog,out var dirtyAnalog);
+            if(dirtyAnalog)service.SaveProject();
+            return result;
+        }
         if(r.report_wires!=null){
             var result=RewireReport(project.RootItem,r.report_wires,out var dirtyReportWires);
             if(dirtyReportWires)service.SaveProject();

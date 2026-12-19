@@ -464,7 +464,7 @@ def summarize(changes):
     for x in changes:
         kind=x['kind']
         key=x['field']
-        check(key in RULES[kind] or (kind=='graphic' and key=='display_source') or (kind=='alarm' and key=='create') or (kind=='archive' and key in ('enabled','template')) or (kind=='pen' and key in ('append','remove')),'unknown summary field')
+        check(key in RULES[kind] or (kind=='limits' and key in ('LoLo','Lo','Hi','HiHi')) or (kind=='graphic' and key=='display_source') or (kind=='alarm' and key=='create') or (kind=='archive' and key in ('enabled','template')) or (kind=='pen' and key in ('append','remove')),'unknown summary field')
         group=fields.setdefault(kind,{})
         group[key]=group.get(key,0)+1
     return dict(utc=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
@@ -484,7 +484,7 @@ def journal_entry(h):
     for name,group in s['fields'].items():
         check(name in RULES and type(group)==dict and group,'invalid summary kind')
         for field,count in group.items():
-            check((field in RULES[name] or (name=='graphic' and field=='display_source') or (name=='alarm' and field=='create') or (name=='archive' and field in ('enabled','template')) or (name=='pen' and field in ('append','remove'))) and type(count)==int and 1<=count<=s['objects'],'invalid summary count')
+            check((field in RULES[name] or (name=='limits' and field in ('LoLo','Lo','Hi','HiHi')) or (name=='graphic' and field=='display_source') or (name=='alarm' and field=='create') or (name=='archive' and field in ('enabled','template')) or (name=='pen' and field in ('append','remove'))) and type(count)==int and 1<=count<=s['objects'],'invalid summary count')
             total+=count
     check(s['objects']<=total<=s['objects']*20,'invalid summary total')
     return dict(out,recorded=True,utc=stamp.strftime('%Y-%m-%dT%H:%M:%SZ'),objects=s['objects'],changes=total,fields=s['fields'])
@@ -679,3 +679,79 @@ def display_swap(rev,screen,patches,read_db,plan_id=None):
             return dict(revision=job if saved else rev,parent_revision=rev,plan_id=token,screen=screen,
                         changes=changes,changed_count=len(modifications),saved=saved,verified=True,
                         commands_preserved=sum(x['direction']=='command' for x in before))
+
+LimitName=Literal['LoLo','Lo','Hi','HiHi']
+class ScaleEdit(p.Strict):
+    id:w.Id
+    expected:dict[LimitName,StrictInt|StrictFloat]=Field(min_length=1,max_length=4)
+    values:dict[LimitName,StrictInt|StrictFloat]=Field(min_length=1,max_length=4)
+
+def scale_issues(row):
+    if row.get('kind')!='MasterSCADA.Scale.AI':return ['not_analog']
+    lo,hi=row['minimum'],row['maximum']
+    def number(x):return type(x) in (int,float) and -1e100<=x<=1e100
+    if not number(lo) or not number(hi) or lo>=hi:return ['invalid_range']
+    result=[]
+    previous=None
+    for key in ('LoLo','Lo','Hi','HiHi'):
+        if not row['enabled'][key]:continue
+        v=row['values'][key]
+        if not number(v):
+            result.append('missing_'+key)
+            continue
+        if not lo<=v<=hi:result.append('outside_'+key)
+        if previous is not None and v<=previous:result.append('order_'+key)
+        previous=v
+    return result
+
+def scale_prediction(before,edits):
+    from copy import deepcopy
+    expected=deepcopy(before)
+    changes=[]
+    jobs=[]
+    for row,x in zip(expected,edits,strict=True):
+        check(row['id']==x.id and row['editable'],'fixed local REAL scale required')
+        check(x.values.keys()==x.expected.keys(),'match expected and proposed keys')
+        modified={}
+        for key,v in x.values.items():
+            check(row['enabled'][key] and row['values'][key] is not None,'disabled or missing threshold')
+            old=row['values'][key]
+            check(old==x.expected[key],'stale threshold')
+            check(-1e30<=v<=1e30,'threshold out of bounds')
+            if old!=v:
+                changes.append(dict(id=x.id,kind='limits',field=key,before=old,after=v))
+                row['values'][key]=v
+                modified[key]=v
+        check(not scale_issues(row),'invalid threshold ordering or range')
+        jobs.append(dict(id=x.id,values=modified) if modified else dict(id=x.id))
+    return expected,changes,jobs
+
+def analog(rev,ids=None,edits=None,plan_id=None):
+    editing=edits is not None
+    if editing:ids=[x.id for x in edits]
+    w.unique(ids,32)
+    read=[dict(id=i) for i in ids]
+    with store.editor_lock():
+        head=w.active(rev)
+        token=m.signature([store.VERSION,'analog',rev,head['files'],[x.model_dump() for x in edits]]) if editing else None
+        if plan_id is not None:check(editing and token==plan_id,'analog plan mismatch')
+        with n.scratch(n.directory(rev),head['files']) as job:
+            def invoke(items):
+                result=store.invoke(job,'native',dict(job=job,analog=items))
+                check([r['id'] for r in result]==ids,'unexpected scale order')
+                return result
+            rows=invoke(read)
+            changes=[]
+            if editing:
+                expected,changes,jobs=scale_prediction(rows,edits)
+                if changes:
+                    check(invoke(jobs)==expected,'unexpected scale edit')
+                    rows=invoke(read)
+                    check(rows==expected,'scale reopen mismatch')
+            saved=bool(plan_id is not None and changes)
+            if saved:n.publish(job,head['rows'],rev,design_summary=summarize(changes))
+            for row in rows:
+                row['issues']=scale_issues(row)
+                if 'links' in row:row['tracked_links']=len(row.pop('links'))
+            return dict(revision=job if saved else rev,parent_revision=rev,plan_id=token,signals=rows,changes=changes,
+                        saved=saved,verified=True)
