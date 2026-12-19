@@ -215,11 +215,53 @@ def report_set(rev,ids,snapshots):
         check(v['revision']==rev and er.schema(v)==v['schema_id'],'snapshot revision or schema changed')
     return [selected[k] for k in ids]
 
-def references(s):
-    # Recognize direct column expressions and the two aggregate forms emitted by Matrix.cs. Never run expressions.
+# Bounded syntax recognition only. No expression evaluation or calls to the report engine.
+_COLUMN=r'[^\W\d]\w*\.[^\W\d]\w*'
+_TERM=re.compile(r'(?P<agg>Sum|Avg|Min|Max|Count)\(\s*(?P<field>'+_COLUMN+r')\s*\)|(?P<direct>'+_COLUMN+r')|[0-9]+(?:\.[0-9]+)?|[()+*/-]')
+def expression_inputs(expr):
+    if not expr or len(expr)>4096:return None
+    terms=[]
+    expect=True
+    depth=pos=count=0
+    operator=False
+    while pos<len(expr):
+        if expr[pos].isspace():
+            pos+=1
+            continue
+        match=_TERM.match(expr,pos)
+        if not match or count>=256:return None
+        pos=match.end()
+        count+=1
+        token=match.group()
+        if token=='(':
+            if not expect or depth>=24:return None
+            depth+=1
+        elif token==')':
+            if expect or not depth:return None
+            depth-=1
+        elif token in ('+','-','*','/'):
+            if expect and token not in ('+','-'):return None
+            if expr[pos:pos+1]==token:return None
+            operator=expect=True
+        else:
+            if not expect:return None
+            if match['field'] or match['direct']:terms.append((match['field'] or match['direct'],match['agg']))
+            expect=False
+    if depth or expect or not terms:return None
+    return terms,operator
+
+def references(s,signal=None,offset=0,limit=200,columns=None):
     fields={}
     issues=[]
     refs=[]
+    total=matched=0
+    def include(item):
+        nonlocal total,matched
+        total+=1
+        if signal is not None and item['signal']!=signal:return
+        if columns is not None and item['column'] not in columns:return
+        if offset<=matched<offset+limit:refs.append(item)
+        matched+=1
     unparsed=[]
     for source in s['sources']:
         for col in source['columns']:
@@ -233,26 +275,32 @@ def references(s):
         text=comp.get('text') or ''
         if not text or comp.get('editable'):continue
         check(type(text)==str and len(text)<=65536,'invalid formula text')
-        for match in re.finditer(r'\{([^{}]*)\}',text):
-            expr=match.group(1).strip()
-            agg=re.fullmatch(r'(Sum|Avg)\(\s*([^\W\d]\w*\.[^\W\d]\w*)\s*\)',expr)
-            if agg:expr=agg.group(2)
-            elif not re.fullmatch(r'[^\W\d]\w*\.[^\W\d]\w*',expr):
+        matches=list(re.finditer(r'\{([^{}]*)\}',text))
+        if text.count('{')!=len(matches) or text.count('}')!=len(matches):
+            unparsed.append(comp['name'])
+            continue
+        if not matches and '.' in text:unparsed.append(comp['name'])
+        for match in matches:
+            parsed=expression_inputs(match.group(1).strip())
+            if parsed is None:
                 unparsed.append(comp['name'])
                 continue
-            col=fields.get(expr)
-            if col is None:
-                issues.append(dict(code='unresolved_reference',component=comp['name'],column=expr[:300]))
-            else:
+            dependencies,arithmetic=parsed
+            for expr,agg in dependencies:
+                col=fields.get(expr)
+                if col is None:
+                    issues.append(dict(code='unresolved_reference',component=comp['name'],column=expr[:300]))
+                    continue
                 item=dict(component=comp['name'],column=expr,signal=col.get('link'))
-                if agg:
-                    item['aggregate']=agg.group(1)
+                if arithmetic:item['arithmetic']=True
+                if agg:item['aggregate']=agg
+                if agg!='Count' and (agg or arithmetic):
                     if col['kind']=='MsArchiveBindedColumn' and col.get('numeric') is False:
-                        issues.append(dict(code='non_numeric_aggregate',component=comp['name'],column=expr[:300]))
-                    elif col['kind']!='MsArchiveBindedColumn' or col.get('numeric') is not True:unparsed.append(comp['name'])
-                refs.append(item)
-        if text.count('{')!=text.count('}') or ('{' not in text and '.' in text):
-            unparsed.append(comp['name'])
+                        issues.append(dict(code='non_numeric_aggregate' if agg else 'non_numeric_operand',
+                                           component=comp['name'],column=expr[:300]))
+                    elif col['kind']!='MsArchiveBindedColumn' or col.get('numeric') is not True:
+                        unparsed.append(comp['name'])
+                include(item)
     for band in s['bands']:
         source=band['source']
         if not source:continue
@@ -265,15 +313,18 @@ def references(s):
         for cond in conditions:
             name=source+'.'+cond.column
             if name not in fields:issues.append(dict(code='missing_filter_column',band=band['name'],column=name))
-            else:refs.append(dict(band=band['name'],column=name,signal=fields[name].get('link')))
+            else:include(dict(band=band['name'],column=name,signal=fields[name].get('link')))
     return dict(report=s['report'],issues=issues[:100],issue_count=len(issues),
-                uses=refs[:200],use_count=len(refs),unchecked=sorted(set(unparsed))[:80],
-                unchecked_count=len(set(unparsed)),truncated=len(issues)>100 or len(refs)>200 or len(set(unparsed))>80)
+                uses=refs,use_count=matched,total_uses=total,offset=offset,next_offset=offset+limit if offset+limit<matched else None,
+                unchecked=sorted(set(unparsed))[:80],
+                unchecked_count=len(set(unparsed)),truncated=len(issues)>100 or matched>len(refs) or len(set(unparsed))>80)
 
-def reference_check(rev,report,snapshot):
+def reference_check(rev,report,snapshot,signal=None,offset=0,limit=200):
+    if signal is not None:unique([signal])
+    check(0<=offset<=2000000 and 1<=limit<=200,'invalid reference page')
     doc=report_set(rev,[report],None if snapshot is None else [snapshot])[0]
     return dict(revision=rev,origin='editor' if snapshot is None else 'snapshot',
-                scope='Direct source.column cells, simple Sum and Avg, supported numeric band filters',**references(doc))
+                scope='Direct columns, arithmetic, single-column Sum, Avg, Min, Max and Count, supported numeric band filters. Issues cover the entire report.',**references(doc,signal,offset,limit))
 
 def transfer(rev,source,targets,selection,snapshots):
     unique(targets,24)
@@ -376,10 +427,10 @@ def rewire_report(rev,report,moves,plan_id=None):
         with n.scratch(n.directory(rev),head['files']) as job:
             before=bundle(job,[report])[0]['data']
             expected=predicted_columns(before,moves)
-            audit=references(before)
-            check(not audit['issue_count'],'report contains unresolved references')
             updated={x.source+'.'+x.column:x.signal for x in moves if x.signal!=x.current_signal}
-            impact=dict(uses=[dict(x,new_signal=updated[x['column']]) for x in audit['uses'] if x['column'] in updated],
+            audit=references(before,columns=set(updated))
+            check(not audit['issue_count'],'report contains unresolved references')
+            impact=dict(affected_count=audit['use_count'],uses=[dict(x,new_signal=updated[x['column']]) for x in audit['uses'] if x['column'] in updated],
                         unchecked=audit['unchecked'],unchecked_count=audit['unchecked_count'],truncated=audit['truncated'])
             details=store.invoke(job,'native',dict(job=job,report_wires=req))
             check(Counter((x['source'],x['column'],x['signal']) for x in details)==

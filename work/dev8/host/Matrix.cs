@@ -33,7 +33,7 @@ using ArchiveColumn=MasterSCADA.Report.Common.StimulsoftTypes.Columns.MsArchiveB
 
 record Measure(string label,string unit,string op,string method,int seconds);
 record Machine(string group,string name,long[] ids);
-record TableSpec(string name,string title,string start,string end,string kind,Measure[] measures,Machine[] rows);
+record TableSpec(string name,string title,string start,string end,string kind,Measure[] measures,Machine[] rows,bool test_arithmetic=false);
 record MatrixRequest(long anchor,TableSpec spec,bool verify);
 partial class Probe {
     static string KeyAt(int i)=>"Point"+(i+1).ToString("D2",CultureInfo.InvariantCulture);
@@ -56,7 +56,7 @@ partial class Probe {
         return MatrixReport(owner,query.spec,providers,query.verify);
     }
 
-    static (object,bool) MatrixReport(ItemInstance owner,TableSpec spec,ItemInstance[] signals,bool verify){
+    static (object,bool) MatrixReport(ItemInstance owner,TableSpec spec,ItemInstance[] signals,bool verify,bool arithmetic=false){
         var folder=owner.FindChildByRefNameSimple("Resources")?.FindChildByRefNameSimple("Reports");
         var item=folder==null?null:Find(folder,spec.name,ReportType);
         bool create=item==null;
@@ -117,11 +117,11 @@ partial class Probe {
             SheetGuard(p.Expression==value,"interval mismatch");
         }
         Bound("startTime",TimeExpression(spec.start));Bound("endTime",TimeExpression(spec.end));Bound("resampleInterval","1");
-        SheetLayout(rep,spec,ds.Columns[0].Name,create);
+        SheetLayout(rep,spec,ds.Columns[0].Name,create,arithmetic);
         if(create){ReportHlp.Save(rep,item);tx.Commit();}
         return (new {report=item.Id,columns=ids,parameters=signals.Select(p=>p.Id).ToArray(),spec},create);
     }
-    static void SheetLayout(StiReport rep,TableSpec spec,string time,bool create){
+    static void SheetLayout(StiReport rep,TableSpec spec,string time,bool create,bool arithmetic){
         var page=rep.Pages[0];
         var marker="MCP.Matrix.v1";
         if(create){rep.ReportDescription=marker;rep.CalculationMode=StiCalculationMode.Interpretation;}
@@ -175,7 +175,10 @@ partial class Probe {
                 TextCell(h,measure.label,x,2.5,each/m,.8,false,8);
                 TextCell(band,"{Readings."+id+"}",x,0,each/m,.7,false,8);
                 string f=measure.op=="mean"?"Avg":"Sum";
-                TextCell(summary,"{"+f+"(Readings."+id+")}",6+j*13.0/m,.8*line,13.0/m,.8);
+                string formula=arithmetic && i==0 && j==0
+                    ? "{(Avg(Readings.Point01) - Avg(Readings.Point02)) / 2}"
+                    : "{"+f+"(Readings."+id+")}";
+                TextCell(summary,formula,6+j*13.0/m,.8*line,13.0/m,.8);
             }
         }
         SheetGuard(page.Components.Count==3 && h.Components.Count+band.Components.Count+summary.Components.Count==count,"unexpected matrix elements");
@@ -196,7 +199,7 @@ partial class Probe {
             }
             SheetGuard(Convert.ToBoolean(signal.GetPropertyValue("MasterSCADA.Var.Historizing")) && svc.ArchiveTemplateType?.Id==template.Id,"archiving disabled");
         }
-        var (actual,a)=MatrixReport(owner,spec,signals,verify);
+        var (actual,a)=MatrixReport(owner,spec,signals,verify,spec.test_arithmetic && signals.Length>=2);
         var flowSpec=spec with {name=spec.name=="IntegrationTest"?"RateTest":"IntegrationTest",title="Проверка интеграла",
             measures=spec.measures.Select((_,i)=>new Measure("Q"+(i+1),"м³","flow",i%2==0?"linear":"step",3600)).ToArray()};
         var (control,b)=MatrixReport(owner,flowSpec,signals,verify);

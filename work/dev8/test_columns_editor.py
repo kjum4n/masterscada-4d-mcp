@@ -24,6 +24,10 @@ async def run(rev,info):
         affected=plan['impact']['uses']
         assert {x['column'] for x in affected}=={'Readings.Point01','Readings.Point02'}
         assert any(x.get('aggregate')=='Avg' for x in affected)
+        operands=[x for x in affected if x.get('arithmetic')]
+        assert len(operands)==2 and {x['column'] for x in operands}=={'Readings.Point01','Readings.Point02'}
+        assert len({x['component'] for x in operands})==1 and all(x['signal']!=x['new_signal'] for x in operands)
+        print('PASS computed cell, both signal dependencies traced before rewire',flush=True)
         check_sum=await call('native_report_reference_check',expected_revision=rev,report=control)
         assert any(x.get('aggregate')=='Sum' for x in check_sum['uses'])
         print('PASS aggregate impact',len(affected),flush=True)
@@ -45,7 +49,7 @@ async def run(rev,info):
         assert (await call('native_restore_apply',**undo,plan_id=restore['plan_id']))['switched']
         assert await check(rev)==baseline
         print('PASS archive bindings, no duplicate change, stale provider rejected, undo')
-spec=dict(name='Totals',title='Archive comparison',start='2024-01-01T00:00:00',end='2024-01-02T00:00:00',
+spec=dict(test_arithmetic=True,name='Totals',title='Archive comparison',start='2024-01-01T00:00:00',end='2024-01-02T00:00:00',
           kind='day',measures=[dict(label='Mean',unit='m',op='mean',method='linear',seconds=3600)],
           rows=[dict(group='Pumps',name='P'+str(i),ids=[i]) for i in (1,2,3)])
 req=matrix.fixture(spec)

@@ -1527,9 +1527,10 @@ def runtime_trend_review(tag:str,seconds:StrictInt=60,gap_ms:StrictInt=0,bins:St
     return online.trend(tag,seconds,gap_ms,bins)
 
 @server.tool(annotations=READ_ONLY)
-def native_report_reference_check(expected_revision:str,report:StrictInt,snapshot:dict|None=None)->dict:
-    """Trace direct source.column text expressions, simple Sum and Avg, and band conditions to linked signals. Use native_report_read output for optional offline analysis. No expression execution."""
-    return workspace.reference_check(expected_revision,report,snapshot)
+def native_report_reference_check(expected_revision:str,report:StrictInt,snapshot:dict|None=None,
+                                   signal:StrictInt|None=None,offset:StrictInt=0,limit:StrictInt=200)->dict:
+    """Trace direct columns, arithmetic, Sum/Avg/Min/Max/Count and band conditions to linked signals. Optional signal filter and paging apply to uses only. No expression execution."""
+    return workspace.reference_check(expected_revision,report,snapshot,signal,offset,limit)
 
 @server.tool(annotations=READ_ONLY)
 def native_report_template_preview(expected_revision:str,source:StrictInt,targets:list[StrictInt],selection:workspace.Selection,snapshots:list[dict]|None=None)->dict:

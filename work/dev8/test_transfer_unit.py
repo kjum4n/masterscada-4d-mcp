@@ -54,12 +54,22 @@ async def main():
         dst['components'][1]['text']='{Avg(History.Reading)} {Sum( History.Reading )}'
         review=await check()
         assert [x['aggregate'] for x in review['uses']]==['Avg','Sum'] and not review['unchecked_count']
+        dst['components'][1]['text']='{History.Reading}'*201
+        page=dict(expected_revision=REV,report=2,snapshot=dst)
+        first=await call('native_report_reference_check',**page,signal=456)
+        assert len(first['uses'])==200 and first['use_count']==201 and first['next_offset']==200
+        tail=await call('native_report_reference_check',**page,signal=456,offset=first['next_offset'])
+        assert len(tail['uses'])==1 and tail['next_offset'] is None
+        absent=await call('native_report_reference_check',**page,signal=123)
+        assert absent['total_uses']==201 and not absent['uses']
+        await call('native_report_reference_check',**page,limit=201,error='invalid reference page')
         dst['components'][1]['text']='{Sum(History.Missing)} {Avg(History.Reading + 2)}'
         review=await check()
         assert review['issues'][0]['code']=='unresolved_reference' and review['unchecked_count']==1
         dst['components'][1]['text']='{History.Missing} {History.Reading + 2}'
         verdict=await check()
-        assert verdict['issues'][0]['code']=='unresolved_reference' and verdict['unchecked_count']==1
+        assert verdict['issues'][0]['code']=='unresolved_reference' and verdict['unchecked_count']==0
+        assert verdict['uses'][0]['arithmetic'] and verdict['uses'][0]['signal']==456
         assert (await call('native_report_template_preview',**args))['batch'] is None
         dst['components'][1]['text']='{History.Reading}'
         other['sources'][0]['columns'][0]['link']=None
