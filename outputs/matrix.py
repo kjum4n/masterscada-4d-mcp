@@ -22,7 +22,7 @@ class Measure(p.Strict):
 class Equipment(p.Strict):
     group:str=Field(min_length=1,max_length=32)
     name:str=Field(min_length=1,max_length=20)
-    ids:list[StrictInt]=Field(min_length=1,max_length=4,description='One source per measure, in order. Native: report column IDs. Archive: archive_id values.')
+    ids:list[StrictInt]=Field(min_length=1,max_length=4,description='One source per measure, in order. Native: archive column IDs, or numeric parameter IDs only in object_signals mode. Archive: archive_id values.')
 
 class Matrix(p.Strict):
     name:str
@@ -77,18 +77,44 @@ def editor_spec(form):
     return dict(name=t.name,title=t.title,kind=form.period.kind,start=a.replace(tzinfo=None).isoformat(),end=b.replace(tzinfo=None).isoformat(),
         rows=[r.model_dump() for r in t.rows],measures=[dict(label=m.label,unit=m.unit,op=m.op,seconds=seconds(m),method=m.method) for m in t.measures])
 
-def native(action,revision,anchor,form,plan_id=None):
+def direct_sources(result,anchor,table):
+    sources=result['sources']
+    data=result['matrix']
+    ids=[i for row in table.rows for i in row.ids]
+    check(data['parameters']==ids and [s['id'] for s in sources]==ids and
+          len(data['columns'])==len(set(data['columns']))==len(ids),'direct parameter mismatch')
+    lines=[]
+    k=0
+    for row in table.rows:
+        owners=set()
+        for measure in table.measures:
+            source=sources[k]
+            owners.add(source['owner'])
+            active=source.get('enabled')
+            status=('disabled' if active is False else 'unknown' if active is not True else
+                    'configured' if source.get('archive_template') else 'no_template')
+            lines.append(dict(source,group=row.group,equipment=row.name,measure=measure.label,
+                              column=data['columns'][k],archiving=status))
+            k+=1
+        check(len(owners)==1,'mixed equipment in one matrix row')
+    return dict(data,source_mode='object_signals',owner=anchor,sources=lines,
+                archiving_configured=all(s['archiving']=='configured' for s in lines),
+                scope='Offline report definition only. Archive settings are unchanged. Runtime data availability is not verified.')
+
+def native(action,revision,anchor,form,plan_id=None,source_mode='archive_columns'):
+    check(source_mode in ('archive_columns','object_signals'),'invalid matrix source mode')
     check(0<anchor<2**63,'invalid anchor')
-    request=dict(anchor=anchor,spec=editor_spec(form))
+    request=dict(anchor=anchor,spec=editor_spec(form),object_signals=source_mode=='object_signals')
     with store.editor_lock():
         h=n.head()
         check(h['revision']==revision,'stale native revision')
-        token=signature([store.VERSION,h['files'],revision,anchor,form.model_dump()])
+        token=signature([store.VERSION,h['files'],revision,anchor,source_mode,form.model_dump()])
         if action=='apply':check(plan_id==token,'plan mismatch')
         with n.scratch(n.directory(revision),h['files']) as job:
             def run(verify):
                 return store.invoke(job,'native',dict(job=job,matrix=dict(request,verify=verify)))
             a=run(action=='read')
+            result=direct_sources(a['result'],anchor,form.table) if request['object_signals'] else a['result']
             saved=False
             if a['created']:
                 check(action!='read' and run(True)==dict(a,created=False),'matrix readback mismatch')
@@ -96,7 +122,7 @@ def native(action,revision,anchor,form,plan_id=None):
                     n.publish(job,h['rows'],revision)
                     saved=True
             return dict(revision=job if saved else revision,saved=saved,verified=True,plan_id=token,
-                        action='create' if a['created'] else 'unchanged',**a['result'])
+                        action='create' if a['created'] else 'unchanged',**result)
 
 def integrate(points,start,end,width,measure,gaps):
     """Clip every consecutive pair in FILETIME ticks. Never extrapolate or bridge a bad sample."""

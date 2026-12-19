@@ -34,12 +34,41 @@ using ArchiveColumn=MasterSCADA.Report.Common.StimulsoftTypes.Columns.MsArchiveB
 record Measure(string label,string unit,string op,string method,int seconds);
 record Machine(string group,string name,long[] ids);
 record TableSpec(string name,string title,string start,string end,string kind,Measure[] measures,Machine[] rows,bool test_arithmetic=false);
-record MatrixRequest(long anchor,TableSpec spec,bool verify);
+record MatrixRequest(long anchor,TableSpec spec,bool verify,bool object_signals=false);
 partial class Probe {
     static string KeyAt(int i)=>"Point"+(i+1).ToString("D2",CultureInfo.InvariantCulture);
     static (object,bool) MatrixRoot(ItemInstance root,MatrixRequest query){
         ItemInstance Get(long id)=>root.ProjectInstance.ItemById(id,RequestMode.WaitRequest);
         var anchor=Get(query.anchor);
+        if(query.object_signals){
+            var tree=root.FindChildByRefNameSimple("ObjectRoot");
+            SheetGuard(anchor!=null && anchor.ItemType.TypeName==Obj && LocalOwner(anchor,tree),"expected local report owner");
+            var points=new List<ItemInstance>();
+            var sources=new List<object>();
+            foreach(var row in query.spec.rows){
+                long? machine=null;
+                foreach(var id in row.ids){
+                    var signal=Get(id);
+                    SheetGuard(signal!=null && signal.ItemType.TypeName==Attr,"expected object parameter");
+                    var parent=signal.Parent;
+                    SheetGuard(parent.Id==anchor.Id || (parent.Parent?.Id==anchor.Id &&
+                        (parent.ItemType.TypeName==InstanceType || (parent.ItemType.TypeName==Obj && LocalOwner(parent,tree)))),
+                        "signal outside selected station");
+                    machine??=parent.Id;
+                    SheetGuard(parent.Id==machine,"mixed equipment in one matrix row");
+                    var kind=signal.GetService<ValueTypeService>()?.ValueTypeString;
+                    SheetGuard(kind is "REAL" or "LREAL" or "INT" or "DINT" or "LINT" or "DWORD","numeric source required");
+                    var svc=signal.GetService<InSAT.Framework.Core.Services.Item.ScaleType.ScaleTypeService>();
+                    var value=signal.GetPropertyValue("MasterSCADA.Var.Historizing");
+                    sources.Add(new{id=signal.Id,name=signal.DisplayName,type=kind,owner=parent.Id,owner_name=parent.DisplayName,
+                                    enabled=value is bool flag?(bool?)flag:null,archive_template=svc?.ArchiveTemplateType?.Id});
+                    points.Add(signal);
+                }
+            }
+            SheetGuard(points.Select(x=>x.Id).Distinct().Count()==points.Count,"duplicate signal");
+            var (written,added)=MatrixReport(anchor,query.spec,points.ToArray(),query.verify);
+            return (new{matrix=written,sources},added);
+        }
         SheetGuard(anchor?.ItemType.TypeName==ReportType && anchor.Parent.ItemType.TypeName=="MasterSCADA.Reports","select object report");
         var owner=anchor.Parent.Parent.Parent;
         SheetGuard(owner.ItemType.TypeName==Obj,"expected report owner");

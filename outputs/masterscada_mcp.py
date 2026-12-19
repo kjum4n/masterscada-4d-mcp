@@ -1275,19 +1275,22 @@ if __package__:from . import matrix
 else:import matrix
 
 @server.tool(annotations=READ_ONLY)
-def native_matrix_plan(expected_revision:str,anchor:StrictInt,form:matrix.Form)->dict:
-    """Plan an equipment matrix under the owner of an existing report ID. Row ids are report archive column IDs from native_report_sources, one per measure. Native intervals are hourly or daily. Reopen an isolated copy."""
-    return matrix.native('plan',expected_revision,anchor,form)
+def native_matrix_plan(expected_revision:str,anchor:StrictInt,form:matrix.Form,
+                       source_mode:Literal['archive_columns','object_signals']='archive_columns')->dict:
+    """Stage a matrix on a temporary copy. Default archive_columns uses a report ID and source column IDs. In object_signals mode anchor is the local station object ID and row IDs are numeric parameters on it or a direct child. Archiving settings are unchanged."""
+    return matrix.native('plan',expected_revision,anchor,form,source_mode=source_mode)
 
 @server.tool()
-def native_matrix_apply(expected_revision:str,anchor:StrictInt,form:matrix.Form,plan_id:str)->dict:
-    """Apply exact native matrix plan and reopen before promoting a local revision. No overwrite of other layouts."""
-    return matrix.native('apply',expected_revision,anchor,form,plan_id)
+def native_matrix_apply(expected_revision:str,anchor:StrictInt,form:matrix.Form,plan_id:str,
+                       source_mode:Literal['archive_columns','object_signals']='archive_columns')->dict:
+    """Apply the exact checked matrix plan to a new offline revision using the same source_mode. In object_signals mode anchor is the local station object ID and row IDs are numeric parameters on it or a direct child. Archiving settings are unchanged."""
+    return matrix.native('apply',expected_revision,anchor,form,plan_id,source_mode=source_mode)
 
 @server.tool(annotations=READ_ONLY)
-def native_matrix_read(expected_revision:str,anchor:StrictInt,form:matrix.Form)->dict:
-    """Read back a generated equipment matrix, verify sources, aggregation, time range, groups and formulas."""
-    return matrix.native('read',expected_revision,anchor,form)
+def native_matrix_read(expected_revision:str,anchor:StrictInt,form:matrix.Form,
+                       source_mode:Literal['archive_columns','object_signals']='archive_columns')->dict:
+    """Reopen and verify matrix bindings, groups and formulas using the original source_mode. In object_signals mode anchor is the local station object ID and row IDs are numeric parameters on it or a direct child. Archiving settings are unchanged."""
+    return matrix.native('read',expected_revision,anchor,form,source_mode=source_mode)
 
 @server.tool(annotations=READ_ONLY)
 def archive_matrix(archive:str,form:matrix.Form)->dict:
