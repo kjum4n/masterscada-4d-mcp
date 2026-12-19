@@ -835,6 +835,74 @@ def counter_review(tag,seconds,max_gap,modulus,rate):
                     **counter_intervals(points,start,end,max_gap,modulus,rate))
     return observe(p,None,query)
 
+class ChangeColumn(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    tag:str=Field(min_length=1,max_length=48)
+    primary:StrictBool=True
+    mode:str=Field(default='exact',pattern='^(exact|last)$')
+
+def change_rows(columns,series,deadband,max_hold):
+    from bisect import bisect_left,bisect_right
+    times=[]
+    for ms in sorted({v['source_ms'] for c in columns if c.primary for v in series[c.tag]}):
+        if not times or ms-times[-1]>deadband:times.append(ms)
+    if len(times)>2048:raise Fault('archive_too_dense')
+    rows=[dict(time_ms=t,utc=instant(t),cells={}) for t in times]
+    for c in columns:
+        samples=series[c.tag]
+        stamps=[r['source_ms'] for r in samples]
+        cursor=0
+        for t,row in zip(times,rows,strict=True):
+            if c.mode=='exact':
+                left=max(cursor,bisect_left(stamps,t-deadband))
+                cursor=right=bisect_right(stamps,t+deadband)
+            else:
+                right=bisect_right(stamps,t)
+                left=bisect_left(stamps,stamps[right-1]) if right else 0
+            cell=dict(origin='missing',value=None)
+            if right-left>1:
+                cell.update(origin='ambiguous',candidates=right-left)
+            elif left<right:
+                sample=samples[left]
+                offset=stamps[left]-t
+                cell.update(offset_ms=offset,source_ms=stamps[left],source_quality=sample['quality'])
+                if c.mode=='last' and -offset>max_hold:cell.update(origin='expired')
+                elif sample['quality']!='good' or sample['value'] is None:cell.update(origin='invalid')
+                else:
+                    origin='exact' if offset==0 else 'held' if c.mode=='last' else 'within_deadband'
+                    cell.update(value=sample['value'],origin=origin)
+            row['cells'][c.tag]=cell
+    return rows
+
+def change_preview(columns,seconds,deadband,max_hold,limit,cursor):
+    p=profile()
+    tags=[c.tag for c in columns]
+    require(1<=len(tags)<=6 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags)
+            and any(c.primary for c in columns),'select 1..6 distinct allowed aliases including a primary column')
+    require(1<=seconds<=300 and 0<=deadband<=seconds*1000 and 1<=max_hold<=300000 and 1<=limit<=100,
+            'invalid change preview settings')
+    spec=('changes',tuple((c.tag,c.mode,c.primary) for c in columns),seconds,deadband,max_hold,limit,p)
+    def query(args):
+        end,info=archive_index(p,tags,args)
+        start=end-seconds*1000
+        series={}
+        metadata={}
+        for c in columns:
+            record,meta=info[c.tag]
+            points=[]
+            if record['state']=='indexed':
+                lo,hi=max(start,record['first_ms']),min(end,record['last_ms'])
+                if lo<=hi:points,_=raw_points(args,meta,record['type'],lo,hi,True)
+            series[c.tag]=points
+            metadata[c.tag]=dict(mode=c.mode,primary=c.primary,state=record['state'],records=len(points))
+        rows=change_rows(columns,series,deadband,max_hold)
+        return dict(start_utc=instant(start),end_utc=instant(end),columns=metadata,samples=rows,session=state(p),
+                    deadband_ms=deadband,max_hold_ms=max_hold,
+                    scope='Earliest primary timestamp anchors each group. Exact candidates within tolerance are consumed once. Last uses only records at or before the anchor. Missing and ambiguous cells are null.')
+    data=snapshot_page(p,spec,limit,cursor,lambda:observe(p,None,query))
+    if 'samples' in data:data['rows']=data.pop('samples')
+    return data
+
 class TablePen(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
     tag:str=Field(min_length=1,max_length=48)
@@ -1437,6 +1505,90 @@ def archive_totals(tags,seconds,max_gap_ms,rates_per_hour):
             totals[tag]=dict(record,**period_totals(points,record['type'],start,end,max_gap_ms,tag in rates_per_hour))
         return dict(start_utc=instant(start),end_utc=instant(end),max_gap_ms=max_gap_ms,tags=totals,
             scope='Covered intervals only. Numeric trapezoids, BOOL left hold. Rate aliases assume units per hour.')
+    return observe(p,None,query)
+
+def interval_cells(points,typ,start,end,width,max_gap,rate):
+    from collections import Counter
+    from math import fsum
+    stamps=Counter(x['source_ms'] for x in points)
+    count=(end-start+width-1)//width
+    def index(t):return min(count-1,(t-start)//width)
+    good=[[] for _ in range(count)]
+    invalid=[0]*count
+    areas=[[] for _ in range(count)]
+    coverage=[0]*count
+    active=[0]*count
+    rises=[0]*count
+    edges=[0]*count
+    def accepted(x):
+        return stamps[x['source_ms']]==1 and x['quality']=='good' and x['value'] is not None
+    for x in points:
+        t=x['source_ms']
+        valid(start<=t<=end)
+        if accepted(x):good[index(t)].append(x['value'])
+        else:invalid[index(t)]+=1
+    for left,right in zip(points,points[1:]):
+        a,b=left['source_ms'],right['source_ms']
+        valid(a<=b)
+        if not accepted(left) or not accepted(right) or not 0<b-a<=max_gap:continue
+        x,y=left['value'],right['value']
+        if typ=='BOOL':
+            edges[index(b)]+=1
+            rises[index(b)]+=int(not x and y)
+        for i in range(index(a),index(b-1)+1):
+            lo=max(a,start+i*width)
+            hi=min(b,start+(i+1)*width)
+            dt=hi-lo
+            coverage[i]+=dt
+            if typ=='BOOL':
+                if x:active[i]+=dt
+            else:
+                # The trapezoid clipped to this bucket has the value at its midpoint as its mean.
+                alpha=((lo-a)+(hi-a))/(2*(b-a))
+                areas[i].append(((1-alpha)*x+alpha*y)*dt)
+    cells=[]
+    for i,values in enumerate(good):
+        duration=min(width,end-start-i*width)
+        ms=coverage[i]
+        valid(0<=ms<=duration)
+        cell=dict(count=len(values),excluded=invalid[i],first=values[0] if values else None,
+                  last=values[-1] if values else None,covered_ms=ms,uncovered_ms=duration-ms,complete=ms==duration)
+        if typ=='BOOL':
+            cell.update(on_ms=active[i] if ms else None,rising_edges=rises[i] if edges[i] else None,
+                        observed_pairs=edges[i])
+        else:
+            total=fsum(values) if values else None
+            area=fsum(areas[i])
+            valid(isfinite(area) and (total is None or isfinite(total)))
+            cell.update(minimum=min(values,default=None),maximum=max(values,default=None),sum=total,
+                        mean=total/len(values) if values else None,time_mean=area/ms if ms else None)
+            if rate:cell['integral_per_hour_input']=area/3600000 if ms else None
+        cells.append(cell)
+    return cells
+
+def period_preview(tags,seconds,interval_ms,max_gap_ms,rates_per_hour):
+    p=profile()
+    require(1<=len(tags)<=6 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),'select 1..6 allowed aliases')
+    require(len(set(rates_per_hour))==len(rates_per_hour) and
+            all(t in tags and p['tags'][t][1]!='BOOL' for t in rates_per_hour),'select unique numeric rate aliases')
+    require(1<=seconds<=300 and 1<=max_gap_ms<=300000 and 1<=interval_ms<=seconds*1000,'invalid report interval or gap')
+    count=(seconds*1000+interval_ms-1)//interval_ms
+    require(count<=60 and count*len(tags)<=120,'limit preview to 60 rows and 120 cells')
+    def query(args):
+        end,info=archive_index(p,tags,args)
+        start=end-seconds*1000
+        rows=[dict(start_ms=i,end_ms=min(i+interval_ms,end),cells={}) for i in range(start,end,interval_ms)]
+        metadata={}
+        for tag,(record,meta) in info.items():
+            points=[]
+            if record['state']=='indexed':
+                lo,hi=max(start,record['first_ms']),min(end,record['last_ms'])
+                if lo<=hi:points,_=raw_points(args,meta,record['type'],lo,hi,True)
+            metadata[tag]=dict(state=record['state'],type=record['type'],records=len(points))
+            data=interval_cells(points,record['type'],start,end,interval_ms,max_gap_ms,tag in rates_per_hour)
+            for r,c in zip(rows,data,strict=True):r['cells'][tag]=c
+        return dict(start_utc=instant(start),end_utc=instant(end),interval_ms=interval_ms,max_gap_ms=max_gap_ms,
+                    rows=rows,tags=metadata,scope='Preview only. Left-closed buckets, final end included. Exact good samples for statistics. Time estimates use covered spans only. BOOL edges assigned at the later sample.')
     return observe(p,None,query)
 
 def align_samples(live,archived):

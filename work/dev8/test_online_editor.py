@@ -292,6 +292,31 @@ async def check(work,call):
         assert values['Fault']['on_ms']>0 and values['Fault']['off_ms']>0
         assert all(v['covered_ms']+sum(v['excluded_ms'].values())==20000 for v in values.values())
         print('PASS archive totals and excluded intervals',flush=True)
+        report=await call('runtime_period_preview',tags=chosen+['Fault'],interval_ms=5000,seconds=20,
+                          max_gap_ms=6500,rates_per_hour=['Raw'])
+        rows=report['rows']
+        assert len(rows)==4 and all(r['end_ms']-r['start_ms']==5000 for r in rows)
+        for tag,meta in report['tags'].items():
+            cells=[r['cells'][tag] for r in rows]
+            assert sum(x['count']+x['excluded'] for x in cells)==meta['records']
+            assert all(x['covered_ms']+x['uncovered_ms']==5000 for x in cells)
+        assert all(r['cells']['Frozen']['on_ms'] is None for r in rows)
+        starts=sum(r['cells']['Fault']['rising_edges'] or 0 for r in rows)
+        amount=sum(r['cells']['Raw']['integral_per_hour_input'] or 0 for r in rows)
+        assert starts>=1 and amount>0
+        change_args=dict(columns=[dict(tag='Fault'),dict(tag='Raw',mode='last',primary=False),
+                                  dict(tag='Level',primary=False)],seconds=20,deadband_ms=10,limit=1)
+        page=await call('runtime_change_preview',**change_args)
+        assert page['total']==page['columns']['Fault']['records']>=2 and page['total']<page['columns']['Raw']['records']
+        changed=page['rows'][:]
+        while page['next_cursor']:
+            page=await call('runtime_change_preview',**change_args,cursor=page['next_cursor'])
+            assert page['offset']==len(changed)
+            changed.extend(page['rows'])
+        assert all(r['cells']['Fault']['origin']=='exact' and r['cells']['Raw'].get('offset_ms',0)<=0 for r in changed)
+        assert any(r['cells']['Raw']['origin']=='held' for r in changed)
+        print('PASS change preview',len(changed),'rows from primary BOOL, raw records',page['columns']['Raw']['records'],flush=True)
+        print('PASS periodic preview',len(rows),'rows, starts',starts,'hourly rate total',amount,flush=True)
         args_fb=dict(reference='Interlock',feedback='Fault',seconds=25,max_gap_ms=6500)
         timing=await call('runtime_feedback_review',**args_fb,timeout_ms=3000)
         print('Feedback edges',timing.get('counts'),timing.get('longest_observed_ms'),flush=True)

@@ -1732,7 +1732,7 @@ runtime_watch runtime_alarm_trace runtime_history_page runtime_trend_review
 runtime_observation_review runtime_archive_catalog runtime_trend_set runtime_metrics
 runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archive_totals
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
-runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_trend_table""".split(),
+runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_trend_table runtime_period_preview runtime_change_preview""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
@@ -1859,6 +1859,18 @@ def native_pen_theme(expected_revision:str,trend:StrictInt,bindings:list[pen_pre
                      fields:list[pen_preview.StyleField]|None=None,theme:list[pen_preview.ThemeItem]|None=None)->dict:
     """Pass explicit pen/role bindings and either fields to export reusable presentation styles without signal IDs or theme to preview a role-based batch. Only local project pens. No writes."""
     return pen_preview.pen_theme(expected_revision,trend,bindings,fields,theme)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_period_preview(tags:list[str],interval_ms:StrictInt,seconds:StrictInt=60,max_gap_ms:StrictInt=2000,
+                           rates_per_hour:list[str]|None=None)->dict:
+    """Preview an interval report for 1..6 approved archive tags. Sample statistics, covered time means, hourly rate integrals, BOOL on-time and observed starts. Up to 60 rows and 120 cells. No rendering or project changes."""
+    return online.period_preview(tags,seconds,interval_ms,max_gap_ms,rates_per_hour or [])
+
+@server.tool(annotations=READ_ONLY)
+def runtime_change_preview(columns:list[online.ChangeColumn],seconds:StrictInt=60,deadband_ms:StrictInt=0,
+                           max_hold_ms:StrictInt=2000,limit:StrictInt=50,cursor:str|None=None)->dict:
+    """Preview asynchronous report columns in one paged archive snapshot. Primary columns set row times. Exact mode allows a timestamp deadband. Last mode holds only past observations within max_hold_ms. No edits or rendering."""
+    return online.change_preview(columns,seconds,deadband_ms,max_hold_ms,limit,cursor)
 
 if __name__=="__main__":
     main()
