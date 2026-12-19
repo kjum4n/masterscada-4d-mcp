@@ -672,6 +672,33 @@ class ArchiveInput(BaseModel):
     id:StrictInt=Field(gt=0,lt=2**63)
     type:str=Field(pattern='^(BOOL|REAL|LREAL|INT|DINT)$')
 
+class ArchivePath(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    signal:StrictInt=Field(gt=0,lt=2**63)
+    provider:StrictInt=Field(gt=0,lt=2**63)
+    type:str=Field(pattern='^(BOOL|REAL|LREAL|INT|DINT)$')
+
+def verify_paths(paths,seconds,minimum,max_gap_ms,end_ms):
+    require(1<=len(paths)<=3 and len({r.signal for r in paths})==len(paths),'select 1..3 unique signal paths')
+    items={}
+    for row in paths:
+        require(row.signal!=row.provider,'self link')
+        for i in [row.signal,row.provider]:
+            require(i not in items or items[i].type==row.type,'inconsistent path type')
+            items[i]=ArchiveInput(id=i,type=row.type)
+    result=archive_check(list(items.values()),seconds,minimum,max_gap_ms,end_ms)
+    if 'checks' not in result:return result
+    index={r['id']:r for r in result['checks']}
+    entries=[]
+    for r in paths:
+        target,source=index[r.signal],index[r.provider]
+        status=('both' if source['passed'] else 'signal_only') if target['passed'] else (
+                'provider_only' if source['passed'] else 'neither')
+        entries.append(dict(signal=r.signal,provider=r.provider,signal_alias=target['alias'],provider_alias=source['alias'],
+                            confirmed=status,signal_passed=target['passed'],provider_passed=source['passed']))
+    return dict(result,paths=entries,signals_passed=all(r['signal_passed'] for r in entries),
+                scope='One read window. Confirmation only covers sample counts and quality. Paths supplied by caller. No equality, causality or safe substitution inferred.')
+
 def check_points(points,start,end,minimum,max_gap_ms):
     from collections import Counter
     times=Counter(p['source_ms'] for p in points)

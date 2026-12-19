@@ -6,13 +6,13 @@ sys.path[:0]=[str(root/'work/dev8'),str(root/'outputs')]
 import masterscada_mcp as ms
 import client
 s=ms.store
-async def observe_archive(source,counter,devices,batch,control):
+async def observe_archive(source,counter,devices,batch,control,raw_signal,origins):
     if os.getenv('MS4D_TRUSTED_TEST_HOST')!='1':raise RuntimeError('Trusted host opt-in required')
     from concurrent.futures import ThreadPoolExecutor
     import runtime_online as api
     with s.stage_from(source,s.digest(source)) as runtime:
         folder=ms.design.n.st.build(s,runtime)
-        outputs=[[counter['id'],'ScanNo',counter['type']],[control['id'],'Level',control['type']]]
+        outputs=[[counter['id'],'ScanNo',counter['type']],[control['id'],'Level',control['type']],[raw_signal['id'],'Raw',raw_signal['type']]]
         for obj in devices:
             for field in obj['parameters']:
                 outputs.append([field['id'],obj['name']+field['name'],field['type']])
@@ -37,6 +37,16 @@ async def observe_archive(source,counter,devices,batch,control):
                 checked=await call('runtime_archive_check',**batch,seconds=30,min_good=2)
                 print('Archive verification',[(r['index_state'],r.get('unique_good'),r['issues']) for r in checked['checks']],flush=True)
                 assert len(checked['checks'])==4
+                links=[]
+                for group in origins['path_batches']:
+                    proof=await call('runtime_archive_paths',**group,seconds=30,min_good=2,end_ms=checked['end_ms'])
+                    assert proof['start_ms']==checked['start_ms'] and proof['end_ms']==checked['end_ms']
+                    links.extend(proof['paths'])
+                assert len(links)==4
+                assert {r['id']:r['passed'] for r in checked['checks']}=={r['signal']:r['signal_passed'] for r in links}
+                level=next(r for r in links if r['provider_alias']=='Level')
+                assert level['signal_alias']=='PumpBFlowRate' and level['provider_passed']
+                print('PASS linked archive diagnostics',[(r['signal_alias'],r['confirmed']) for r in links],flush=True)
                 if not checked['passed']:
                     assert checked['trend_table_arguments'] is None
                     for row in checked['checks']:
@@ -147,13 +157,18 @@ async def run(rev,archive,lab,signals):
         audit=await call('native_report_processing_check',expected_revision=child,report=opened['report'],expected=expected)
         assert audit['passed'],audit
         print('PASS original parameter IDs, four bindings, two integrals, two means, no-op',flush=True)
-        coverage=await call('native_archive_coverage',expected_revision=child,reports=[opened['report']])
+        coverage=await call('native_archive_coverage',expected_revision=child,reports=[opened['report']],trace_sources=True)
         print('Archive consumers',coverage['counts'],flush=True)
         assert coverage['all_inputs_planned'] and len(coverage['runtime_batches'])==1
         batch=coverage['runtime_batches'][0]
         assert sorted(saved['parameters'])==[r['id'] for r in batch['expected']]
+        origins=coverage['origins']
+        assert [len(group['paths']) for group in origins['path_batches']]==[3,1]
+        assert {r['signal']:r['provider'] for r in origins['paths']}=={f['target']:f['source'] for f in feeds}
+        assert len(origins['providers'])==3
+        print('PASS three distinct providers behind four report inputs',flush=True)
         if '--runtime' in sys.argv:
-            await observe_archive(lab/'native'/child/'Examples',counter,devices,batch,signals['Level'])
+            await observe_archive(lab/'native'/child/'Examples',counter,devices,batch,signals['Level'],signals['Raw'],origins)
         undo=dict(expected_revision=child,target_revision=base)
         token=await call('native_restore_plan',**undo)
         assert (await call('native_restore_apply',**undo,plan_id=token['plan_id']))['switched']

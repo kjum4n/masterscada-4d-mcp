@@ -1587,9 +1587,10 @@ def native_signal_archive_apply(expected_revision:str,targets:list[design.Archiv
     return design.signal_archives(expected_revision,targets=targets,plan_id=plan_id)
 
 @server.tool(annotations=READ_ONLY)
-def native_archive_coverage(expected_revision:str,screens:list[StrictInt]|None=None,reports:list[StrictInt]|None=None)->dict:
-    """Map archive report columns and reference pins on up to eight screens and eight reports to stored local archive settings. Separate disabled or unbound signals from unsupported inputs. Pass each runtime_batches entry to runtime_archive_check on the corresponding verified bench."""
-    return inspect_native.archive_coverage(expected_revision,screens or [],reports or [],read_db)
+def native_archive_coverage(expected_revision:str,screens:list[StrictInt]|None=None,reports:list[StrictInt]|None=None,
+                            trace_sources:StrictBool=False)->dict:
+    """Map archive report columns and reference pins on up to eight screens and eight reports to stored local archive settings. Separate disabled or unbound signals from unsupported inputs. Pass each runtime_batches entry to runtime_archive_check on the corresponding verified bench. With trace_sources, pass origins.path_batches separately to runtime_archive_paths."""
+    return inspect_native.archive_coverage(expected_revision,screens or [],reports or [],read_db,trace_sources)
 
 @server.tool(annotations=READ_ONLY)
 def native_alarm_bindings(expected_revision:str,ids:list[StrictInt])->dict:
@@ -1737,7 +1738,7 @@ runtime_watch runtime_alarm_trace runtime_history_page runtime_trend_review
 runtime_observation_review runtime_archive_catalog runtime_trend_set runtime_metrics
 runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archive_totals
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
-runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_alarm_journal runtime_trend_table runtime_period_preview runtime_change_preview runtime_matrix_preview""".split(),
+runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_archive_paths runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_alarm_journal runtime_trend_table runtime_period_preview runtime_change_preview runtime_matrix_preview""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_instance_link_plan native_instance_settings_preview native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_journal_review native_design_catalog native_design_read native_design_schema native_design_journal
@@ -2028,6 +2029,12 @@ def native_instance_link_plan(expected_revision:str,template_id:StrictInt,feeds:
 def native_instance_link_apply(expected_revision:str,template_id:StrictInt,feeds:list[design.InstanceFeed],plan_id:str)->dict:
     """Save local instance input links on an offline copy after plan and reopen verification. No Runtime actions."""
     return design.instance_feeds(expected_revision,template_id,feeds,plan_id)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_archive_paths(paths:list[online.ArchivePath],seconds:StrictInt=60,min_good:StrictInt=1,
+                          max_gap_ms:StrictInt|None=None,end_ms:StrictInt|None=None)->dict:
+    """Check archive coverage on both sides of 1..3 supplied ReadValue links. Both endpoints must be approved. A provider sample cannot confirm the target."""
+    return online.verify_paths(paths,seconds,min_good,max_gap_ms,end_ms)
 
 if __name__=="__main__":
     main()
