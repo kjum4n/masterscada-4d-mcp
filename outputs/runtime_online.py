@@ -5,7 +5,7 @@ from http.client import HTTPConnection,HTTPException
 from threading import Lock
 from math import isfinite
 from time import monotonic,sleep
-import json,os,re
+import json,os,re,secrets
 from mcp.server.mcpserver.exceptions import ToolError
 if __package__:from . import demo_store as store
 else:import demo_store as store
@@ -24,7 +24,7 @@ def profile():
     try:
         p=json.loads(raw,object_pairs_hook=store.unique_fields,parse_constant=store.reject_constant)
         assert_keys={'url','project_id','version','tags'}
-        require(type(p)==dict and set(p)==assert_keys and p['url']==URL and p['project_id']==store.DEMO_GUID,'unapproved fixture')
+        require(type(p)==dict and set(p) in (assert_keys,assert_keys|{'confirmations'}) and p['url']==URL and p['project_id']==store.DEMO_GUID,'unapproved fixture')
         require(type(p['version'])==str and re.fullmatch('[0-9]{1,12}',p['version']),'version required')
         tags=p['tags']
         require(type(tags)==dict and 1<=len(tags)<=32,'select up to 32 local fixture tags')
@@ -34,6 +34,10 @@ def profile():
                 and type(pair[0])==int and 0<pair[0]<2**63 and pair[0] not in ids and type(pair[1])==str
                 and pair[1] in TYPES,'invalid tag allowlist')
             ids.add(pair[0])
+        confirmations=p.get('confirmations',{})
+        require(type(confirmations)==dict and all(t in tags and type(k)==str and k in tags and k!=t
+            and tags[k][1] in ('INT','DINT') and k not in confirmations for t,k in confirmations.items()),
+            'invalid confirmation counters')
         return p
     except (TypeError,KeyError,ValueError,RecursionError):raise ToolError('Invalid diagnostic profile') from None
 
@@ -146,9 +150,19 @@ def point(rec,typ,now,stale_ms):
         quality_code=code,quality='unknown' if code is None else 'good' if code==0 else 'nonzero')
 
 def read(tags,samples=1,stale_ms=2000):
+    return _collect(tags,samples,stale_ms,0)
+
+def watch(tags,seconds=2,stale_ms=500):
+    require(1<=seconds<=5,'invalid seconds')
+    return _collect(tags,12,stale_ms,seconds)
+
+def _collect(tags,samples,stale_ms,seconds):
     p=profile()
     require(1<=len(tags)<=16 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),'select unique allowed aliases')
     require(1<=samples<=12 and 1<=stale_ms<=86400000,'invalid samples or stale_ms')
+    requested=tags[:]
+    markers=p.get('confirmations',{}) if seconds else {}
+    tags=list(dict.fromkeys(tags+[markers[k] for k in tags if k in markers]))
     def query(args):
         items=[dict(itemId=p['tags'][t][0],type=p['tags'][t][1],taskId=0,path='',clientHandle=i+1,
                     timestampsToReturn='Source',queueSize=12,dataSourceId='MPLCDataSource') for i,t in enumerate(tags)]
@@ -158,10 +172,10 @@ def read(tags,samples=1,stale_ms=2000):
         valid(set(codes)==set(range(1,len(tags)+1)) and all(type(x)==int for x in codes.values()))
         rows={i:[] for i in codes}
         cursor=0
-        end=monotonic()+4
+        end=monotonic()+(seconds or 4)
         now=None
         while monotonic()<end and any(not c for c in codes.values()):
-            if all(codes[i] or rows[i] for i in codes) and max(map(len,rows.values()))>=samples:break
+            if not seconds and all(codes[i] or rows[i] for i in codes) and max(map(len,rows.values()))>=samples:break
             packet=post('PublishData',**args,ackSequenceNumber=cursor)
             cursor=packet.get('sequenceNumber',cursor)
             now=packet['serverTime']
@@ -170,7 +184,7 @@ def read(tags,samples=1,stale_ms=2000):
                 i=r['clientHandle']
                 valid(type(i)==int and i in rows and codes[i]==0)
                 rows[i].append(r)
-                rows[i]=rows[i][-samples:]
+                rows[i]=rows[i][-(128 if seconds else samples):]
             sleep(.06)
         result={}
         for i,t in enumerate(tags,1):
@@ -178,21 +192,29 @@ def read(tags,samples=1,stale_ms=2000):
             points=[point(r,typ,now,stale_ms) for r in rows[i]]
             result[t]=dict(type=typ,monitored_item_status=codes[i],samples=points,
                 state='rejected' if codes[i] else 'observed' if points else 'no_data')
+        if seconds:
+            result={k:evidence(result[k],result.get(markers.get(k)),stale_ms) for k in requested}
         return dict(server_utc=instant(now) if now else None,tags=result)
     return observe(p,'Data',query)
 
-def alarms():
+def alarms(seconds=0,min_severity=0):
+    require(0<=seconds<=12 and 0<=min_severity<=65535,'invalid event interval or severity')
     p=profile()
     def query(args):
         fields=[dict(name=k,type=t) for k,t in [('Active','BOOL'),('Message','STRING'),('Severity','INT'),
-                    ('Time','DATE_AND_TIME'),('AlarmId','STRING'),('EventType','STRING'),('UpdateType','STRING')]]
+                    ('Time','DATE_AND_TIME'),('AlarmId','STRING'),('EventType','STRING'),('UpdateType','STRING'),('EventId','STRING'),('ActiveTime','DATE_AND_TIME'),('SourceName','STRING'),('ExternalPath','STRING'),('SourcePath','STRING')]]
         res=post('CreateMonitoredEvents',**args,items=[dict(clientHandle=1,taskId=0,path='',fields=fields,filter='')])
         if res['items'][0]['statusCode']!=0:raise Fault('events_unavailable')
         post('RefreshEvents',**args)
         cursor=0
         active={}
         updates=0
-        for _ in range(7):
+        seen=[]
+        peak=0
+        incomplete=False
+        ambiguous=unmatched=0
+        end=monotonic()+(seconds or .8)
+        for _ in range(110):
             sleep(.12)
             packet=post('PublishEvents',**args,ackSequenceNumber=cursor)
             cursor=packet.get('sequenceNumber',cursor)
@@ -200,18 +222,35 @@ def alarms():
                 valid(rec['clientHandle']==1)
                 row=rec.get('fields')
                 if not row:continue
-                enabled,msg,priority,ms,alarm,event,change=row
+                enabled,msg,priority,ms,alarm,event,change,ident,activated,source,external,path=row
                 valid(type(enabled)==bool and type(msg)==str and type(priority)==int)
-                key=(alarm,event,msg)
+                valid(type(ident) in (str,int) and type(event) in (str,int) and type(alarm) in (str,int))
+                # AlarmId may be 0 until the first event is archived. Match the activation instead.
+                valid(activated is None or type(activated)==int)
+                key=(event,msg,priority,source,external,path,activated or ('id',alarm))
+                if activated:instant(activated)
+                if not activated:ambiguous+=1
+                if enabled and key in active:ambiguous+=1
+                if not enabled and key not in active:unmatched+=1
                 updates+=1
-                if enabled:active[key]=dict(message=msg[:256],severity=priority,time_utc=instant(ms))
+                if enabled:active[key]=dict(message=msg[:256],severity=priority,time_utc=instant(ms),active_since=instant(activated) if activated else None)
                 else:active.pop(key,None)
                 valid(len(active)<=128)
-        return dict(active=list(active.values()),updates=updates,scope='observed during refresh only',
+                peak=max(peak,len(active))
+                if seconds and priority>=min_severity:
+                    if len(seen)<256:
+                        seen.append(dict(active=enabled,message=msg[:256],severity=priority,time_utc=instant(ms),
+                            kind=rec.get('recType'),active_since=instant(activated) if activated else None,active_count=len(active)))
+                    else:incomplete=True
+            if monotonic()>=end and not packet.get('hasMore'):break
+        result=dict(active=[v for v in active.values() if v['severity']>=min_severity],updates=updates,
+                    scope='observed during refresh and subscription only',ambiguous=ambiguous,unmatched_clears=unmatched,
                     pending=bool(packet.get('hasMore')),server_utc=instant(packet['serverTime']))
+        if seconds:result.update(events=seen,truncated=incomplete,peak_active=peak)
+        return result
     return observe(p,'Event',query)
 
-def history(tag,seconds=30,limit=100):
+def history(tag,seconds=30,limit=100,*,paged=False):
     p=profile()
     require(tag in p['tags'],'select an allowed alias')
     require(1<=seconds<=300 and 1<=limit<=500,'invalid seconds or limit')
@@ -227,13 +266,20 @@ def history(tag,seconds=30,limit=100):
         instant(end)
         start=max(end-seconds*1000,meta.get('startTime') or 0)
         valid(0<start<=end)
-        result=post('HistoryReadRaw',**args,parameters=dict(startTime=start,endTime=end,
+        def fetch(lo,hi):
+            result=post('HistoryReadRaw',**args,parameters=dict(startTime=lo,endTime=hi,
             returnBounds=False,returnFirstLastValue=False,resampleInterval=0),
             data=[dict(archiveItemId=meta['archiveItemId'],clientHandle=1)])['data']
-        valid(type(result)==list and len(result)==1 and result[0]['archiveItemId']==meta['archiveItemId'])
-        page=result[0]
-        rows=page.get('values',[])
-        valid(type(rows)==list)
+            valid(type(result)==list and len(result)==1 and result[0]['archiveItemId']==meta['archiveItemId'])
+            page=result[0]
+            rows=page.get('values',[])
+            valid(type(rows)==list)
+            if page.get('statusCode',0)!=0:raise Fault('archive_unavailable')
+            return rows,bool(page.get('areMoreValues') or page.get('continuationPoint'))
+        if paged:
+            rows=complete_window(fetch,start,end)
+            more=False
+        else:rows,more=fetch(start,end)
         points=[]
         for row in rows:
             valid(type(row)==list and len(row)==3)
@@ -243,6 +289,162 @@ def history(tag,seconds=30,limit=100):
             del point_data['freshness']
             points.append(point_data)
         points.sort(key=lambda x:x['source_ms'])
+        if paged:return dict(tag=tag,type=typ,start_utc=instant(start),end_utc=instant(end),
+                             samples=points,session=state(p))
         return dict(tag=tag,type=typ,start_utc=instant(start),end_utc=instant(end),
-                    samples=points[-limit:],truncated=bool(len(rows)>limit or page.get('areMoreValues') or page.get('continuationPoint')))
+                    samples=points[-limit:],truncated=bool(len(rows)>limit or more))
     return observe(p,None,query)
+
+def evidence(signal,counter,stale_ms):
+    """Only a distinct, later counter observation in this subscription confirms acquisition."""
+    values=signal['samples']
+    last=values[-1] if values else None
+    out=dict(type=signal['type'],state=signal['state'],sample=last,records=len(values),
+             source_freshness='unknown',reason='no_confirmation_configured',confirmation_utc=None,
+             confirmation_age_ms=None,advances=0)
+    if last:
+        out['sample']=dict(last)
+        out['sample']['timestamp_freshness']=out['sample'].pop('freshness')
+    def unknown(reason):
+        return dict(out,reason=reason)
+    if not last or last['value'] is None:return unknown('no_value')
+    if last['quality']=='nonzero':return unknown('value_quality_nonzero')
+    if counter is None:return out
+    if counter['state']!='observed':return unknown('counter_unavailable')
+    prev=confirmed=None
+    for rec in counter['samples']:
+        if rec['quality']=='nonzero':return unknown('counter_quality_nonzero')
+        val,t=rec['value'],rec['source_ms']
+        if type(val)!=int or t is None:return unknown('missing_counter_metadata')
+        if rec['age_ms']<0:return unknown('clock_skew')
+        if prev:
+            if t<prev[1] or val<prev[0]:return unknown('counter_reset')
+            if val>prev[0]:
+                if t==prev[1]:return unknown('ambiguous_time')
+                confirmed=rec
+                out['advances']+=1
+        prev=(val,t)
+    if not confirmed:return unknown('no_observed_advance')
+    return dict(out,source_freshness='fresh' if confirmed['age_ms']<=stale_ms else 'stale',
+                reason='source_counter',confirmation_utc=confirmed['source_utc'],confirmation_age_ms=confirmed['age_ms'])
+
+def complete_window(fetch,start,end):
+    """Split at integer millisecond boundaries. Never silently truncate a dense page."""
+    todo=[(start,end)]
+    rows=[]
+    for _ in range(15):
+        lo,hi=todo.pop()
+        part,more=fetch(lo,hi)
+        if more:
+            if lo>=hi:raise Fault('archive_too_dense')
+            mid=(lo+hi)//2
+            todo.extend([(mid+1,hi),(lo,mid)])
+        else:
+            for row in part:
+                valid(type(row)==list and len(row)==3 and type(row[0])==int and lo<=row[0]<=hi)
+                rows.append(row)
+                if len(rows)>4096:raise Fault('archive_too_dense')
+        if not todo:return rows
+    raise Fault('archive_too_dense')
+
+_windows={}
+_window_lock=Lock()
+
+def history_page(tag,seconds=30,limit=100,cursor=None):
+    p=profile()
+    require(tag in p['tags'] and 1<=seconds<=300 and 1<=limit<=500,'invalid page parameters')
+    spec=(tag,seconds,limit,p)
+    with _window_lock:
+        for key,record in list(_windows.items()):
+            if record[0]<=monotonic():del _windows[key]
+        if cursor is None:
+            data=history(tag,seconds,limit,paged=True)
+            if data['connection']!='connected':return data
+            session=data.pop('session')
+            born=monotonic()+120
+            offset=0
+        else:
+            require(re.fullmatch('[0-9a-f]{32}',cursor) and cursor in _windows,'unknown or expired cursor')
+            born,old_spec,session,data,offset=_windows[cursor]
+            require(old_spec==spec,'page settings changed')
+            try:
+                if state(p)!=session:raise Fault('runtime_restarted')
+            except Fault as e:
+                _windows.clear()
+                return dict(connection=str(e))
+            del _windows[cursor]
+        all_points=data['samples']
+        end=min(len(all_points),offset+limit)
+        token=None
+        if end<len(all_points):
+            if len(_windows)>=4:del _windows[next(iter(_windows))]
+            token=secrets.token_hex(16)
+            _windows[token]=(born,spec,session,data,end)
+        return dict(data,samples=all_points[offset:end],offset=offset,total=len(all_points),
+                    next_cursor=token,snapshot=True)
+
+def summarize(points,typ,gap_ms,bins):
+    """Do not interpolate across missing values or derive a communication state from gaps."""
+    accepted=[]
+    counts=dict(good=0,nonzero=0,unknown=0,nulls=0)
+    duplicates=transitions=longest=gap_count=0
+    previous=None
+    intervals=[]
+    for row in points:
+        ms=row['source_ms']
+        counts[row['quality']]+=1
+        if row['value'] is None:counts['nulls']+=1
+        if previous:
+            dt=ms-previous['source_ms']
+            valid(dt>=0)
+            duplicates+=int(dt==0)
+            longest=max(longest,dt)
+            if gap_ms and dt>gap_ms:
+                gap_count+=1
+                if len(intervals)<20:
+                    intervals.append(dict(start=previous['source_utc'],end=row['source_utc'],duration_ms=dt))
+        valid_point=row['quality']=='good' and row['value'] is not None
+        if valid_point:
+            accepted.append(row)
+            if previous and previous['quality']=='good' and previous['value'] is not None and dt>0 and (not gap_ms or dt<=gap_ms):
+                transitions+=int(previous['value']!=row['value'])
+        previous=row
+    stats=dict(good_points=len(accepted),changes_between_adjacent_good_samples=transitions)
+    if accepted:
+        vals=[r['value'] for r in accepted]
+        stats.update(first=vals[0],last=vals[-1])
+        if typ=='BOOL':stats.update(true_samples=sum(vals),false_samples=len(vals)-sum(vals))
+        else:
+            avg=sum(x/len(vals) for x in vals)
+            valid(isfinite(avg))
+            stats.update(minimum=min(vals),maximum=max(vals),sample_mean=avg)
+    buckets=[]
+    if points:
+        start=points[0]['source_ms']
+        span=points[-1]['source_ms']-start+1
+        width=max(1,(span+bins-1)//bins)
+        for i in range(0,span,width):
+            buckets.append(dict(start_ms=start+i,end_ms=start+min(i+width,span)-1,records=0,
+                                good_points=0,minimum=None,maximum=None))
+        for row in points:
+            bucket=buckets[(row['source_ms']-start)//width]
+            bucket['records']+=1
+            v=row['value']
+            if v is not None and row['quality']=='good':
+                if bucket['good_points']:
+                    bucket['minimum']=min(bucket['minimum'],v)
+                    bucket['maximum']=max(bucket['maximum'],v)
+                else:bucket.update(minimum=v,maximum=v)
+                bucket['good_points']+=1
+    return dict(records=len(points),quality=counts,stats=stats,duplicate_timestamps=duplicates,
+                largest_interval_ms=longest if len(points)>1 else None,threshold_ms=gap_ms or None,
+                gaps=intervals,gap_count=gap_count,buckets=buckets,
+                interpretation='Only explicit quality 0 contributes. Gaps may reflect on-change recording.')
+
+def trend(tag,seconds=60,gap_ms=0,bins=20):
+    require(0<=gap_ms<=300000 and 1<=bins<=60,'invalid interval or bins')
+    data=history(tag,seconds,paged=True)
+    if data['connection']!='connected':return data
+    data.pop('session')
+    try:return dict(data,**summarize(data.pop('samples'),data['type'],gap_ms,bins))
+    except (Fault,OverflowError):return dict(connection='invalid_response')

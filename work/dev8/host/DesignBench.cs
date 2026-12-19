@@ -103,6 +103,23 @@ partial class Probe{
             Guard(Providers(alarm.FindChildByRefNameSimple("Active")).Single().Id==state.Id,"alarm connection");
             Add("alarm",alarm);
         }
+        if(request.seed_alarm){
+            var trigger=Providers(Signal(root,new[]{"ProcessBench","Interlock"})).Single();
+            Guard(trigger.DisplayName=="Interlock","unexpected alarm source");
+            var box=owner.FindChildByRefNameSimple("Resources").Childs.Single(x=>x.ItemType.TypeName=="MasterSCADA.AlarmUsages");
+            using var tx=verify?null:root.ProjectInstance.ActionManager.CreateTransaction("Synthetic second alarm");
+            var extra=verify?Find(box,"InterlockTest",AlarmUse):model.AddAlarm("InterlockTest").ItemInstance;
+            Guard(extra!=null,"second alarm create");
+            if(!verify){
+                extra.DisplayName="InterlockTest";
+                extra.FindChildByRefNameSimple("Active").GetService<LinksManagementService>().SetLink(SchemeLinks.ReadValue,trigger,LinkDirection.Forward);
+                tx.Commit();
+            }
+            CheckReference(extra,Template(4237,"MasterSCADA.AlarmConditionType"));
+            Guard(Providers(extra.FindChildByRefNameSimple("Active")).Single().Id==trigger.Id,"second alarm connection");
+            var settings=new Dictionary<string,JsonElement>{{"message",JsonSerializer.SerializeToElement("Bench interlock")},{"severity",JsonSerializer.SerializeToElement(6)}};
+            records.Add(new DesignNode(extra.Id,"alarm",verify?null:settings));
+        }
         var events=Template(72083,"MasterSCADA.System.EventsArchive");
         if(!verify){
             using var timer=root.ProjectInstance.ActionManager.CreateTransaction("Test archive interval");

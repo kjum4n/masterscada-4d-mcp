@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 SUITES = ('readers', 'store', 'check_unit', 'commit_unit', 'diff_unit', 'doctor_unit',
           'export_unit', 'graph_unit', 'lint_unit', 'preview_unit', 'scenario_unit',
-          'screen_unit', 'smoke_unit', 'validate_unit','simulation_unit','st_unit','diagram_unit','blocks_unit','native_unit','topology_unit','advanced_unit','logic_unit','existing_unit','assets_unit','equipment_unit','reports_unit','periods_unit','matrix_unit','existing_reports_unit','workspace_unit','design_unit','pens_unit','pen_preview_unit','online_unit')
+          'screen_unit', 'smoke_unit', 'validate_unit','simulation_unit','st_unit','diagram_unit','blocks_unit','native_unit','topology_unit','advanced_unit','logic_unit','existing_unit','assets_unit','equipment_unit','reports_unit','periods_unit','matrix_unit','existing_reports_unit','workspace_unit','design_unit','pens_unit','pen_preview_unit','online_unit','source_unit','pages_unit')
 
 
 def main():

@@ -1,5 +1,5 @@
 """Opt-in integration test using a temporary synthetic ST project. No physical I/O."""
-import sys,os,json,time,asyncio
+import sys,os,json,time,asyncio,shutil,tempfile
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 here=Path(__file__).resolve().parent
@@ -19,10 +19,15 @@ def main():
     req=d.fixture(cfg,scale)
     steps={s['op']:s for s in req['steps']}
     unit=steps['structured']['unit']
-    for k in ['Frozen','SimQuality']:
+    for k in ['Frozen','SimQuality','Held','Paused','Interlock']:
         steps['object']['parameters'].append(dict(name=k,type='BOOL',value='False'))
         unit['variables'].append(dict(name=k,direction='output',type='BOOL',initial='False'))
     unit['body']+='\nFrozen := TRUE;\nSimQuality := ScanNo MOD 20 < 10;'
+    steps['object']['parameters'].append(dict(name='Confirm',type='INT',value='0'))
+    unit['variables'].append(dict(name='Confirm',direction='output',type='INT',initial='0'))
+    unit['body']+='\nHeld := TRUE;\nPaused := TRUE;\nIF ScanNo < 23 THEN Confirm := ScanNo; END_IF;'
+    unit['body']+='\nInterlock := (ScanNo MOD 100 >= 25) AND (ScanNo MOD 100 < 75);'
+    steps['design_test']['design']['seed_alarm']=True
     with store.editor_lock():
         src,base=store.checked('baseline')
         with store.stage_from(src,base['sha256']) as stage:
@@ -33,18 +38,45 @@ def main():
             outputs=[[x['id'],x['name'],x['type']] for x in saved['results'][1]['parameters']]
             version=json.loads((folder/'cfg/ProjInfo.json').read_bytes())['VersionEditsInfo']['ProjectVersion']
             os.environ['MS4D_DIAGNOSTIC_PROFILE']=json.dumps(dict(url=api.URL,project_id=store.DEMO_GUID,
-                version=str(version),tags={k:[i,t] for i,k,t in outputs}))
-            with ThreadPoolExecutor(max_workers=1) as executor:
-                work=executor.submit(d.n.demo_bench.run,store,folder,outputs,{'finish':[0,210]}, {},
-                                     judge=lambda rows:d.judge_trace(rows,scale),diagnostics=True)
-                trace=folder/'bench/trace.jsonl'
+                version=str(version),confirmations=dict(Held='ScanNo',Paused='Confirm'),tags={k:[i,t] for i,k,t in outputs}))
+            asyncio.run(exercise(folder,outputs))
+
+async def exercise(folder,outputs):
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        async with connect() as (_,call):
+            def start(root,stop,judge):
+                work=executor.submit(d.n.demo_bench.run,store,root,outputs,{'finish':[0,stop]}, {},
+                                     judge=judge,diagnostics=True)
+                trace=root/'bench/trace.jsonl'
                 while not trace.exists() or trace.stat().st_size<40:
                     if work.done():raise RuntimeError(work.result())
                     time.sleep(.1)
-                asyncio.run(check(work))
+                return work
+            work=start(folder,210,lambda rows:d.judge_trace(rows,scale))
+            first=await verify_source(call)
+            await check(work,call)
+            assert await call('runtime_watch',tags=['Held'])==dict(connection='disconnected')
+            with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
+                replay=Path(tmp)
+                shutil.copytree(folder/'cfg',replay/'cfg')
+                second=start(replay,65,lambda rows:dict(scans=len(rows)))
+                restored=await verify_source(call)
+                assert restored>first
+                print('Restored after restart, independent confirmation',first,restored,flush=True)
+                assert second.result()['stopped']
+                assert (await call('runtime_status'))['connection']=='disconnected'
 
-async def check(work):
-    async with connect() as (_,call):
+async def verify_source(call):
+    res=await call('runtime_watch',tags=['Held','Paused','Frozen'],seconds=3,stale_ms=450)
+    assert res['connection']=='connected',res
+    tags=res['tags']
+    assert set(tags)=={'Held','Paused','Frozen'} and all(t['sample']['value'] is True for t in tags.values())
+    states={k:v['source_freshness'] for k,v in tags.items()}
+    print('Identical values, independent source states',states,flush=True)
+    assert states==dict(Held='fresh',Paused='stale',Frozen='unknown'),res
+    return tags['Held']['confirmation_utc']
+
+async def check(work,call):
         status=await call('runtime_status')
         assert status['connection']=='connected' and status['project_id']==store.DEMO_GUID
         print('Project verified, version',status['project_version'],flush=True)
@@ -59,6 +91,16 @@ async def check(work):
         assert tags['Frozen']['samples'][-1]['freshness']=='stale'
         assert tags['ScanNo']['samples'][-1]['freshness']=='fresh'
         print('Fresh and stale in the same connected read',flush=True)
+        trace=await call('runtime_alarm_trace',seconds=7)
+        assert trace['connection']=='connected' and not trace['pending'] and not trace['truncated'],trace
+        assert trace['peak_active']==2 and not trace['ambiguous'] and not trace['unmatched_clears'],trace
+        count=[e['active_count'] for e in trace['events']]
+        assert count[:4]==[1,2,1,0] and not trace['active'],trace
+        for name in ['Bench interlock','Bench threshold']:
+            pair=[r for r in trace['events'] if r['message']==name]
+            assert len(pair)==2 and pair[0]['active'] and not pair[1]['active']
+            assert pair[0]['active_since']==pair[1]['active_since']
+        print('Dual alarm activation and clear',count,flush=True)
         found=False
         for _ in range(11):
             events=await call('runtime_active_alarms')
@@ -74,9 +116,30 @@ async def check(work):
         assert 2<=len(pts)<=3 and pts[-1]['source_ms']>pts[0]['source_ms']
         assert all(x['quality_code']==0 and x['quality']=='good' for x in pts)
         print('Raw history',len(pts),'quality codes',[x['quality_code'] for x in pts],flush=True)
+        args=dict(tag='Level',seconds=20,limit=2)
+        page=await call('runtime_history_page',**args)
+        assert page['connection']=='connected' and page['total']>3,page
+        total=page['total']
+        points=page['samples'][:]
+        until=page['end_utc']
+        while page['next_cursor']:
+            page=await call('runtime_history_page',**args,cursor=page['next_cursor'])
+            assert page['offset']==len(points) and page['total']==total and page['end_utc']==until
+            points.extend(page['samples'])
+        assert len(points)==len({x['source_ms'] for x in points})==total
+        assert [x['source_ms'] for x in points]==sorted(x['source_ms'] for x in points)
+        assert {(x['source_ms'],x['value']) for x in pts}<={(x['source_ms'],x['value']) for x in points}
+        print('Archive snapshot pages',total,'rows without overlap',flush=True)
+        summary=await call('runtime_trend_review',tag='Level',seconds=20,gap_ms=2000,bins=5)
+        assert 'session' not in summary and 'samples' not in summary
+        assert summary['quality']['good']>=total and summary['stats']['maximum']>=max(x['value'] for x in points)
+        assert sum(b['records'] for b in summary['buckets'])==summary['records']
+        print('Trend buckets',len(summary['buckets']),'quality',summary['quality'],flush=True)
+        stale=(await call('runtime_history_page',**args))['next_cursor']
         print('Shutdown',work.result(),flush=True)
         assert (await call('runtime_status'))['connection']=='disconnected'
         assert (await call('runtime_read',tags=['Level']))=={'connection':'disconnected'}
+        assert (await call('runtime_history_page',**args,cursor=stale))=={'connection':'disconnected'}
         print('PASS same stdio session detected stopped Runtime, no cached values')
 
 if __name__=='__main__':main()

@@ -1503,5 +1503,26 @@ def runtime_history(tag:str,seconds:StrictInt=30,limit:StrictInt=100)->dict:
     """Read raw archived samples for a pinned alias on the local fixture. Last 1..300 seconds, up to 500 points in the first server page. Check truncated."""
     return online.history(tag,seconds,limit)
 
+@server.tool(annotations=READ_ONLY)
+def runtime_watch(tags:list[str],seconds:StrictInt=2,stale_ms:StrictInt=500)->dict:
+    """Observe up to 16 pinned signals over 1..5 s. Source freshness needs an advancing, explicitly paired acquisition counter. Each observation starts empty."""
+    return online.watch(tags,seconds,stale_ms)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_alarm_trace(seconds:StrictInt=5,min_severity:StrictInt=0)->dict:
+    """Observe a refresh and alarm transitions for 1..12 seconds. Returns up to 256 notifications on the local bench. No acknowledgment."""
+    online.require(seconds>0,'positive seconds required')
+    return online.alarms(seconds,min_severity)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_history_page(tag:str,seconds:StrictInt=30,limit:StrictInt=100,cursor:str|None=None)->dict:
+    """Page a fixed archive snapshot in ascending order. Reuse the same tag, interval, limit and single-use next_cursor within 120 s. Up to 4096 rows."""
+    return online.history_page(tag,seconds,limit,cursor)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_trend_review(tag:str,seconds:StrictInt=60,gap_ms:StrictInt=0,bins:StrictInt=20)->dict:
+    """Summarize archived values, code quality, extrema and time gaps in up to 60 buckets. Set gap_ms only when expected recording cadence is known. No interpolation."""
+    return online.trend(tag,seconds,gap_ms,bins)
+
 if __name__=="__main__":
     report_clock.serve(server)

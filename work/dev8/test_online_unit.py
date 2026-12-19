@@ -73,7 +73,7 @@ def test():
         if method=='CreateMonitoredEvents':return dict(items=[dict(statusCode=0)])
         if method in ('RefreshEvents','DeleteEventSubscription'):return {}
         if method=='PublishEvents':
-            return dict(serverTime=now,recs=[dict(clientHandle=1,fields=[a,'test',4,now,0,'type',1])
+            return dict(serverTime=now,recs=[dict(clientHandle=1,fields=[a,'test',4,now,0 if a else 4,'type',1,23,now,None,'',None])
                          for a in [True,False]])
         return fake(method,**args)
     with patch.object(api,'post',events),patch.object(api,'sleep',return_value=None):
