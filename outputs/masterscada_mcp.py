@@ -1735,7 +1735,7 @@ runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archiv
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
 runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_trend_table runtime_period_preview runtime_change_preview runtime_matrix_preview""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
-native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_dependencies native_library native_library_browse
+native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_instance_settings_preview native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
 native_report_catalog native_report_read native_report_sources native_report_processing_check native_report_binding_check native_report_reference_check native_report_filter_review native_report_compare native_report_audit
 native_screen_bindings native_popup_routes native_screen_pair_suggest native_screen_pattern_preview native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_pen_theme native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
@@ -1905,6 +1905,22 @@ def native_modbus_map(expected_revision:str,module:StrictInt|None=None,include_t
 def address_map_review(rows:list[design.AddressRow])->dict:
     """Review supplied offline OPC UA NodeId or SNMP OID values and proposed replacements for collisions per owner. Compare up to 512 rows. Only channel IDs are returned. No file, network or project operations."""
     return design.address_review(rows)
+
+@server.tool()
+def native_template_defaults_plan(expected_revision:str,template_id:StrictInt,settings:list[assets.DefaultEdit])->dict:
+    """Try scalar default changes on a scratch copy of a project-local template. Report direct instance changes and preserve distinct overrides. Refuse externally linked inputs."""
+    return assets.change_defaults(expected_revision,template_id,settings)
+
+@server.tool()
+def native_template_defaults_apply(expected_revision:str,template_id:StrictInt,settings:list[assets.DefaultEdit],plan_id:str)->dict:
+    """Save the verified plan as a new offline revision after checking the observed values and links again."""
+    return assets.change_defaults(expected_revision,template_id,settings,plan_id)
+
+@server.tool(annotations=READ_ONLY)
+def native_instance_settings_preview(expected_revision:str,template_id:StrictInt,parameters:list[StrictInt],
+                                     targets:list[StrictInt],source:StrictInt|None=None,replace_distinct:StrictBool=False)->dict:
+    """Compare selected template parameter IDs across target instances. Optionally copy from one instance. Without source use template values. Protect distinct settings by default. Return an explicit override batch for native_object_plan, not a reset to inheritance."""
+    return assets.instance_preview(expected_revision,template_id,parameters,targets,source,replace_distinct)
 
 if __name__=="__main__":
     main()

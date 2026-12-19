@@ -194,6 +194,136 @@ def dependencies(d,seeds,depth):
     return dict(d,requires=walk(forward),affected=walk(back),depth=depth,
                 scope='Bounded editor links and interface members. No script or text search. External nodes are leaves.')
 
+class DefaultEdit(st.Model):
+    parameter:StrictInt=Field(gt=0,lt=2**63)
+    expected:str=Field(min_length=1,max_length=48)
+    value:st.Scalar
+
+def default_edits(data,settings):
+    check(not data['truncated'] and data.get('template') and all(i['local'] for i in data['instances']),
+          'select a complete local template with direct project instances')
+    check(1<=len(settings)<=16 and len({x.parameter for x in settings})==len(settings)
+          and len(settings)*len(data['instances'])<=512,'select distinct parameters for at most 512 instance checks')
+    params=data['template']['parameters']
+    edits=[]
+    for x in settings:
+        rows=[v for v in params if v['id']==x.parameter]
+        check(len(rows)==1,'unknown template parameter')
+        item=rows[0]
+        check(not item['sources'] and item['type'] in eq.BASIC and item['shape'] is None
+              and item['value']==x.expected,'linked, unsupported or changed template parameter')
+        check(sum(v['name']==item['name'] for v in params)==1,'ambiguous template attribute')
+        target=st.number(item['type'],x.value)
+        for obj in data['instances']:
+            selected=[v for v in obj['parameters'] if v['name']==item['name']]
+            check(len(selected)==1 and selected[0]['type']==item['type'] and selected[0]['shape'] is None and
+                  not selected[0]['sources'] and selected[0]['value'] is not None,'linked or unsupported instance parameter')
+        if scalar(item['type'],x.expected)!=target:
+            edits.append(dict(parameter=x.parameter,expected=x.expected,value=str(target)))
+    return edits
+
+def default_effects(before,after,edits):
+    # Compare the entire exposed snapshot, permitting only proven default propagation.
+    predicted=deepcopy(before)
+    impacts=[]
+    for edit in edits:
+        key=edit['parameter']
+        prev=next(x for x in predicted['template']['parameters'] if x['id']==key)
+        new=next((x for x in after['template']['parameters'] if x['id']==key),None)
+        typ=prev['type']
+        old_value=scalar(typ,prev['value'])
+        new_value=scalar(typ,edit['value'])
+        check(new and new['value'] is not None and scalar(typ,new['value'])==new_value,'default not persisted')
+        prev['value']=new['value']
+        for obj,fresh in zip(predicted['instances'],after['instances'],strict=True):
+            original=next(v for v in obj['parameters'] if v['name']==prev['name'])
+            observed=next((v for v in fresh['parameters'] if v['id']==original['id']),None)
+            check(observed and observed['value'] is not None,'lost instance field')
+            v=scalar(typ,original['value'])
+            y=scalar(typ,observed['value'])
+            check(v==y or (v==old_value and y==new_value),'unexpected instance change or lost override')
+            state='propagated' if v!=y else 'different_value_preserved' if v!=old_value else 'unchanged'
+            impacts.append(dict(instance=obj['id'],parameter=original['id'],template_parameter=key,
+                                before=original['value'],after=observed['value'],status=state,
+                                consumer_count=len(original['consumers'])))
+            original['value']=observed['value']
+    check(predicted==after,'unexpected structure, link or instance changes')
+    return impacts
+
+def change_defaults(revision,template,settings,plan_id=None):
+    check(0<template<2**63,'select a local template ID')
+    with n.store.editor_lock():
+        h=n.head()
+        check(h['revision']==revision,'stale revision')
+        with n.scratch(n.directory(revision),h['files']) as job:
+            def invoke(**kw):return n.store.invoke(job,'native',dict(job=job,assets=dict(template=template,**kw)))
+            before=invoke()
+            check((before.get('template') or {}).get('id')==template,'template mismatch')
+            edits=default_edits(before,settings)
+            if edits:
+                check(invoke(defaults=edits).get('changed')==len(edits),'default edit mismatch')
+                after=invoke()
+            else:after=before
+            impacts=default_effects(before,after,edits)
+            digest=st.digest([n.store.VERSION,'defaults',revision,h['files'],template,[s.model_dump() for s in settings],before,after])
+            saved=plan_id is not None and bool(edits)
+            if plan_id is not None:check(plan_id==digest,'default plan mismatch')
+            if saved:n.publish(job,h['rows'],revision)
+            return dict(revision=job if saved else revision,parent=revision,template=template,plan_id=digest,
+                        saved=saved,verified=True,changes=edits,instances=len(before['instances']),effects=impacts,
+                        scope='Observed direct instance values after reopening the copy. An unchanged value alone does not prove an explicit override.')
+
+def transfer_settings(data,parameters,targets,source=None,replace_distinct=False):
+    check(data.get('template') and not data['truncated'],'select a complete template')
+    check(1<=len(parameters)<=16 and len(set(parameters))==len(parameters) and
+          1<=len(targets)<=64 and len(set(targets))==len(targets) and len(parameters)*len(targets)<=64,
+          'select distinct template parameters and targets, at most 64 cells')
+    check(source not in targets,'source is also a target')
+    template=data['template']
+    instances={x['id']:x for x in data['instances']}
+    check(len(instances)==len(data['instances']) and all(i in instances and instances[i]['local']
+          for i in targets+([] if source is None else [source])),'select local direct instances')
+    origin=template if source is None else instances[source]
+    def field(obj,base):
+        matched=[v for v in obj['parameters'] if v['name']==base['name']]
+        check(len(matched)==1,'missing or ambiguous parameter')
+        v=matched[0]
+        check(v['type']==base['type'] and v['type'] in eq.BASIC and not v['sources']
+              and v['shape'] is None and v['value'] is not None,'need unlinked scalar settings')
+        return v,scalar(v['type'],v['value'])
+    rows=[]
+    changes=[]
+    conflicts=0
+    for key in parameters:
+        bases=[x for x in template['parameters'] if x['id']==key]
+        check(len(bases)==1,'select template parameter IDs')
+        base,initial=field(template,bases[0])
+        donor,value=field(origin,base)
+        for i in targets:
+            current,old=field(instances[i],base)
+            distinct=old!=initial
+            status='same' if old==value else 'protected' if distinct and not replace_distinct else 'change'
+            if status=='protected':conflicts+=1
+            if status=='change':
+                changes.append(Override(instance=i,parameter=current['id'],expected=current['value'],value=value))
+            rows.append(dict(instance=i,template_parameter=key,parameter=current['id'],source_parameter=donor['id'],
+                        before=current['value'],proposed=donor['value'],default=base['value'],status=status,
+                        differs_from_default=distinct,consumer_count=len(current['consumers'])))
+    batch=None
+    if changes and not conflicts:
+        proposal=Batch(changes=changes)
+        prepare(data,proposal)
+        batch=proposal.model_dump(include={'changes'})
+    return dict(revision=data.get('revision'),template_id=template['id'],source=source,rows=rows,
+                protected=conflicts,valid=not conflicts,batch=batch,
+                scope='Compare effective scalar values. A value matching the default does not prove inheritance. Applying writes explicit instance values, without resetting inheritance.')
+
+def instance_preview(revision,template,parameters,targets,source,replace_distinct):
+    check(0<template<2**63 and all(0<i<2**63 for i in parameters+targets+([] if source is None else [source])),
+          'select positive IDs')
+    data=execute('read',revision,template)
+    return transfer_settings(data,parameters,targets,source,replace_distinct)
+
 def execute(mode,revision,template=0,batch=None,plan=None,seeds=None,depth=2,probe=None):
     check(0<=template<2**63,'template ID')
     if mode=='deps':check(seeds and len(set(seeds))==len(seeds)<=32 and all(0<x<2**63 for x in seeds) and 1<=depth<=6,'1..32 seed IDs and depth 1..6')

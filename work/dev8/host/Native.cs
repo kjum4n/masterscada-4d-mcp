@@ -110,6 +110,11 @@ partial class Probe {
             var a=r.assets;
             if(a.seeds!=null)return AssetDependencies(project.RootItem,a);
             if(a.panel!=null)return Panel(project.RootItem,a.panel,true);
+            if(a.defaults!=null){
+                var summary=WriteDefaults(project.RootItem,a);
+                service.SaveProject();
+                return summary;
+            }
             if(a.batch==null)return AssetSnapshot(project.RootItem,a.template);
             var response=WriteAssets(project.RootItem,a);
             if(a.batch.panel!=null)Panel(project.RootItem,a.batch.panel,false);

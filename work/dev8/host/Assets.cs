@@ -24,7 +24,8 @@ using MasterSCADA.Scheme.Types;
 record AssetPatch(long instance,long parameter,string expected,string value);
 record ExtendType(long id,Tag[] fields,int? length);
 record AssetBatch(ShapeSpec[] shapes,string name,Tag[] parameters,string owner,string[] instances,AssetPatch[] changes,Tag[][] presets,ExtendType[] extensions,Step[] panel);
-record AssetReq(long template,AssetBatch batch,long[] seeds,int depth,Step[] panel=null);
+record TemplateValue(long parameter,string expected,string value);
+record AssetReq(long template,AssetBatch batch,long[] seeds,int depth,Step[] panel=null,TemplateValue[] defaults=null);
 record Axis(int start,int length);
 record ShapeSpec(string name,string kind,Tag[] fields,string element,Axis[] axes);
 partial class Probe {
@@ -167,6 +168,36 @@ partial class Probe {
         return false;
     }
     static bool ScalarAsset(string type)=>type is "INT" or "DINT" or "BOOL" or "REAL";
+    static object WriteDefaults(ItemInstance root,AssetReq req){
+        var lib=root.FindChildByRefNameSimple("LibraryRoot").FindChildByRefNameSimple("ProjectLibrary");
+        var tree=root.FindChildByRefNameSimple("ObjectRoot");
+        var template=Templates(lib).Single(t=>t.Id==req.template);
+        var instances=DirectInstances(template);
+        Guard(!template.FollowLink(CommonLinks.Reference,LinkDirection.Forward).Any() &&
+              instances.Length<=128 && instances.All(it=>LocalOwner(it.Parent,tree)),"select local direct template instances");
+        Guard(req.defaults.Length is >=1 and <=16 && req.defaults.Select(x=>x.parameter).Distinct().Count()==req.defaults.Length,
+              "select distinct defaults");
+        var commands=new List<Action>();
+        foreach(var edit in req.defaults){
+            var attr=template.Childs.Single(a=>a.Id==edit.parameter && a.ItemType.TypeName==Attr);
+            var svc=attr.GetService<ValueTypeService>();
+            Guard(!Providers(attr).Any() && ScalarAsset(svc.ValueTypeString) && svc.ComplexType==null &&
+                  svc.ValueString==edit.expected,"invalid or linked template setting");
+            foreach(var inst in instances){
+                var p=inst.Childs.Single(x=>x.ItemType.TypeName==Attr && x.DisplayName==attr.DisplayName);
+                Guard(!Providers(p).Any() && p.GetService<ValueTypeService>().ValueTypeString==svc.ValueTypeString,
+                      "instance input or type mismatch");
+            }
+            commands.Add(()=>{
+                svc.ValueString=edit.value;
+                Guard(Canonical(svc.ValueTypeString,svc.ValueString)==Canonical(svc.ValueTypeString,edit.value),"template default mismatch");
+            });
+        }
+        using var tx=root.ProjectInstance.ActionManager.CreateTransaction("Local object template defaults");
+        foreach(var apply in commands)apply();
+        tx.Commit();
+        return new {changed=commands.Count};
+    }
     static object AssetSnapshot(ItemInstance root,long id){
         var tree=root.FindChildByRefNameSimple("ObjectRoot");
         var lib=root.FindChildByRefNameSimple("LibraryRoot").FindChildByRefNameSimple("ProjectLibrary");
