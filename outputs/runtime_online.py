@@ -694,6 +694,142 @@ def archive_check(expected,seconds,minimum,max_gap_ms):
                     min_good=minimum,max_gap_ms=max_gap_ms,scope='Approved signal IDs and types only. No revision identity, interpolation or source freshness inference.')
     return observe(p,None,query)
 
+def feedback_edges(reference,feedback,timeout,max_gap):
+    """Match documented sample transitions. The next reference edge ends a response window."""
+    from collections import Counter
+    from bisect import bisect_left
+    def times(rows):
+        counts=Counter(p['source_ms'] for p in rows)
+        stamps=[p['source_ms'] for p in rows]
+        usable=[counts[t]==1 and p['quality']=='good' and type(p['value'])==bool for t,p in zip(stamps,rows)]
+        return stamps,usable
+    rt,rok=times(reference)
+    ft,fok=times(feedback)
+    events=[]
+    skipped=0
+    for i in range(1,len(rt)):
+        if not (rok[i-1] and rok[i]) or rt[i]-rt[i-1]>max_gap:
+            skipped+=1
+            continue
+        target=reference[i]['value']
+        if target==reference[i-1]['value']:continue
+        t=rt[i]
+        deadline=t+timeout
+        # Never cross an uncertain reference segment or the next change.
+        stop=t+max_gap+1
+        for k in range(i+1,len(rt)):
+            if not rok[k] or rt[k]-rt[k-1]>max_gap or reference[k]['value']!=target:
+                stop=min(stop,rt[k])
+                break
+            stop=rt[k]+max_gap+1
+        j=bisect_left(ft,t)
+        result=dict(reference_utc=instant(t),target=target,outcome='insufficient_evidence',delay_ms=None)
+        events.append(result)
+        if j==0 or not fok[j-1] or t-ft[j-1]>max_gap:continue
+        if feedback[j-1]['value']==target:
+            result['outcome']='previously_matching'
+            continue
+        for k in range(j,len(ft)):
+            if not fok[k] or ft[k]-ft[k-1]>max_gap:break
+            if ft[k]>=stop:
+                if stop<=deadline:result['outcome']='window_cut'
+                break
+            if feedback[k]['value']==target:
+                result.update(outcome='within_timeout' if ft[k]<=deadline else 'late',
+                              delay_ms=ft[k]-t,feedback_utc=instant(ft[k]))
+                break
+            if ft[k]>=deadline:
+                result['outcome']='not_observed_by_deadline'
+                break
+    delays=[e['delay_ms'] for e in events if e['delay_ms'] is not None]
+    return dict(reference_edges=len(events),skipped_reference_intervals=skipped,
+        counts=dict(Counter(e['outcome'] for e in events)),longest_observed_ms=max(delays,default=None),
+        events=events[-50:],truncated=len(events)>50,
+        scope='Archived BOOL transitions only. Timing reflects stored samples, not physical actuation or causality.')
+
+def feedback_review(reference,feedback,seconds,timeout,max_gap):
+    p=profile()
+    tags=[reference,feedback]
+    require(reference!=feedback and all(t in p['tags'] and p['tags'][t][1]=='BOOL' for t in tags),
+            'select two distinct approved BOOL tags')
+    require(1<=seconds<=300 and 1<=timeout<=max_gap<=seconds*1000,'invalid feedback timing bounds')
+    def query(args):
+        end,info=archive_index(p,tags,args)
+        start=end-seconds*1000
+        rows=[]
+        metadata={}
+        for name in tags:
+            record,meta=info[name]
+            points=[]
+            if record['state']=='indexed':
+                lo,hi=max(start,record['first_ms']),min(end,record['last_ms'])
+                if lo<=hi:points,_=raw_points(args,meta,'BOOL',lo,hi,True)
+            rows.append(points)
+            metadata[name]=dict(state=record['state'],records=len(points))
+        return dict(start=instant(start),end=instant(end),tags=metadata,timeout_ms=timeout,max_gap_ms=max_gap,
+                    **feedback_edges(*rows,timeout,max_gap))
+    return observe(p,None,query)
+
+def counter_intervals(points,start,end,max_gap,modulus,rate):
+    from collections import Counter
+    from math import fsum
+    stamps=Counter(p['source_ms'] for p in points)
+    skipped=Counter()
+    findings=[]
+    deltas=[]
+    covered=0
+    for left,right in zip(points,points[1:]):
+        a,b=left['source_ms'],right['source_ms']
+        valid(start<=a<=b<=end)
+        dt=b-a
+        old,new=left['value'],right['value']
+        possible=None
+        if stamps[a]>1 or stamps[b]>1:reason='duplicate_time'
+        elif left['quality']!='good' or right['quality']!='good' or old is None or new is None:reason='invalid_sample'
+        elif dt>max_gap:reason='gap'
+        elif min(old,new)<0 or (modulus is not None and max(old,new)>=modulus):reason='outside_range'
+        elif new<old:
+            reason='decrease'
+            if modulus is not None:
+                allowance=rate*dt/1000
+                if allowance>=modulus:reason='ambiguous_wrap_count'
+                elif modulus-old+new<=allowance:
+                    possible=modulus-old+new
+                    reason='possible_rollover'
+        elif modulus is not None and rate*dt/1000>=modulus:reason='ambiguous_wrap_count'
+        elif rate is not None and new-old>rate*dt/1000:reason='rate_exceeded'
+        else:
+            deltas.append(new-old)
+            covered+=dt
+            continue
+        skipped[reason]+=1
+        findings.append(dict(start=instant(a),end=instant(b),milliseconds=dt,reason=reason,
+                             possible_single_wrap_delta=possible))
+    total=fsum(deltas) if deltas else None
+    valid(total is None or isfinite(total))
+    return dict(records=len(points),accepted_intervals=len(deltas),covered_ms=covered,
+                uncovered_ms=end-start-covered,accepted_increase=total,excluded=dict(skipped),
+                complete=covered==end-start and not findings,issues=findings[-50:],truncated=len(findings)>50,
+                scope='Non-decreasing observed intervals only. No extrapolation, reset correction or assumed rollover.')
+
+def counter_review(tag,seconds,max_gap,modulus,rate):
+    p=profile()
+    require(tag in p['tags'] and p['tags'][tag][1]!='BOOL','select an approved numeric counter')
+    require(1<=seconds<=300 and 1<=max_gap<=300000,'invalid counter window')
+    require(rate is None or 0<rate<=1e30,'positive maximum rate required')
+    require(modulus is None or (0<modulus<=1e30 and rate is not None),'a positive modulus requires a maximum rate')
+    def query(args):
+        end,info=archive_index(p,[tag],args)
+        start=end-seconds*1000
+        row,meta=info[tag]
+        points=[]
+        if row['state']=='indexed':
+            lo,hi=max(start,row['first_ms']),min(end,row['last_ms'])
+            if lo<=hi:points,_=raw_points(args,meta,row['type'],lo,hi,True)
+        return dict(tag=tag,index_state=row['state'],start=instant(start),end=instant(end),
+                    **counter_intervals(points,start,end,max_gap,modulus,rate))
+    return observe(p,None,query)
+
 def trend_set(tags,seconds,bins):
     p=profile()
     require(1<=len(tags)<=6 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),'select 1..6 allowed aliases')

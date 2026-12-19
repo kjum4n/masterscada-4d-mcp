@@ -107,7 +107,7 @@ partial class Probe{
                 arc.DisplayName="Samples";
                 svc.ArchiveTemplateType=arc;
                 sensor.SetProperty("MasterSCADA.Var.Historizing",true);
-                if(request.seed_archive)foreach(var alias in new[]{"Raw","Fault"}){
+                if(request.seed_archive)foreach(var alias in new[]{"Raw","Fault","Interlock"}){
                     var raw=Signal(root,new[]{"ProcessBench",alias});
                     raw.GetService<InSAT.Framework.Core.Services.Item.ScaleType.ScaleTypeService>().ArchiveTemplateType=arc;
                     raw.SetProperty("MasterSCADA.Var.Historizing",true);
@@ -115,7 +115,7 @@ partial class Probe{
                 tx.Commit();
             }
             Guard(svc.ArchiveTemplateType?.Id==arc.Id && Convert.ToBoolean(sensor.GetPropertyValue("MasterSCADA.Var.Historizing")),"archive connection");
-            if(request.seed_archive)foreach(var alias in new[]{"Raw","Fault"}){
+            if(request.seed_archive)foreach(var alias in new[]{"Raw","Fault","Interlock"}){
                 var raw=Signal(root,new[]{"ProcessBench",alias});
                 Guard(raw.GetService<InSAT.Framework.Core.Services.Item.ScaleType.ScaleTypeService>().ArchiveTemplateType?.Id==arc.Id &&
                     Convert.ToBoolean(raw.GetPropertyValue("MasterSCADA.Var.Historizing")),"second archive connection");

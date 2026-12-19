@@ -1731,7 +1731,7 @@ runtime_watch runtime_alarm_trace runtime_history_page runtime_trend_review
 runtime_observation_review runtime_archive_catalog runtime_trend_set runtime_metrics
 runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archive_totals
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
-runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check""".split(),
+runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_feedback_review runtime_counter_review""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
@@ -1777,6 +1777,17 @@ def runtime_alarm_check(expected:list[online.AlarmExpectation],seconds:StrictInt
 def runtime_archive_check(expected:list[online.ArchiveInput],seconds:StrictInt=60,min_good:StrictInt=1,max_gap_ms:StrictInt|None=None)->dict:
     """Check one runtime_batches entry from native_archive_coverage against up to 6 approved IDs and types. Count good unique samples and optionally enforce a gap bound including both window edges. No sample values returned."""
     return online.archive_check(expected,seconds,min_good,max_gap_ms)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_feedback_review(reference:str,feedback:str,seconds:StrictInt=60,timeout_ms:StrictInt=3000,max_gap_ms:StrictInt=6000)->dict:
+    """Review archived BOOL timing on two distinct approved aliases. Pair reference edges with matching feedback transitions until the next change. Return last 50 events with quality and gap guards. No commands or current-state inference."""
+    return online.feedback_review(reference,feedback,seconds,timeout_ms,max_gap_ms)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_counter_review(tag:str,seconds:StrictInt=60,max_gap_ms:StrictInt=5000,
+                           modulus:StrictInt|StrictFloat|None=None,max_rate_per_second:StrictInt|StrictFloat|None=None)->dict:
+    """Review one numeric cumulative meter for decreases, rate violations, gaps and possible wraps. Modulus is the first excluded value and requires a maximum rate. Only accepted non-decreasing intervals contribute."""
+    return online.counter_review(tag,seconds,max_gap_ms,modulus,max_rate_per_second)
 
 if __name__=="__main__":
     main()

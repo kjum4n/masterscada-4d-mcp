@@ -249,6 +249,23 @@ async def check(work,call):
         assert values['Fault']['on_ms']>0 and values['Fault']['off_ms']>0
         assert all(v['covered_ms']+sum(v['excluded_ms'].values())==20000 for v in values.values())
         print('PASS archive totals and excluded intervals',flush=True)
+        args_fb=dict(reference='Interlock',feedback='Fault',seconds=25,max_gap_ms=6500)
+        timing=await call('runtime_feedback_review',**args_fb,timeout_ms=3000)
+        print('Feedback edges',timing.get('counts'),timing.get('longest_observed_ms'),flush=True)
+        seen=[e for e in timing['events'] if e['outcome']=='within_timeout']
+        assert {e['target'] for e in seen}=={True,False} and all(2300<=e['delay_ms']<=2700 for e in seen)
+        late=await call('runtime_feedback_review',**args_fb,timeout_ms=2000)
+        assert late['counts'].get('late',0)>=2
+        await call('runtime_feedback_review',reference='Raw',feedback='Fault',error='two distinct approved BOOL')
+        print('PASS both directions, late response and numeric type refused',flush=True)
+        counter=dict(tag='Raw',seconds=20,max_gap_ms=2000)
+        growth=await call('runtime_counter_review',**counter)
+        assert growth['excluded'].get('decrease',0)>=1 and growth['accepted_increase']>0
+        wrap=await call('runtime_counter_review',**counter,modulus=10000,max_rate_per_second=1250)
+        assert wrap['excluded'].get('possible_rollover',0)>=1 and not wrap['complete']
+        limited=await call('runtime_counter_review',**counter,max_rate_per_second=100)
+        assert limited['excluded'].get('rate_exceeded',0)>=1 and limited['accepted_increase'] is None
+        print('PASS archived counter intervals',wrap['accepted_intervals'],wrap['excluded'],limited['excluded'],flush=True)
         alignment=await call('runtime_archive_compare',tags=chosen,seconds=3)
         print('Exact time alignment', {k:x['counts'] for k,x in alignment.get('tags',{}).items()},flush=True)
         assert alignment['connection']=='connected',alignment
