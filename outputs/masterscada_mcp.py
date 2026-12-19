@@ -1712,5 +1712,16 @@ def modbus_map_compare(before:list[modbus_map.Channel],after:list[modbus_map.Cha
     """Compare two offline module maps by channel name. List new, missing or changed offsets and types and report overlaps in the result. No project or hardware changes."""
     return modbus_map.compare_maps(before,after,align32)
 
+@server.tool(annotations=READ_ONLY)
+def native_pen_style_preview(expected_revision:str,trend:StrictInt,pen:StrictInt,targets:list[StrictInt],
+                             fields:list[pen_preview.StyleField],target_trend:StrictInt|None=None)->dict:
+    """Copy selected appearance fields from one project pen to 1..48 project pens. Preview conflicts without changing signals, range, labels or units. Review batch via native_design_plan."""
+    return pen_preview.style_template(expected_revision,trend,pen,targets,fields,target_trend)
+
+@server.tool(annotations=READ_ONLY)
+def native_trend_review(expected_revision:str,trend:StrictInt,screen:StrictInt|None=None)->dict:
+    """Review direct pen sources, color collisions, visibility and manual axis ranges. Optionally supply the owning screen ID to cross-check stored archive settings."""
+    return pen_preview.review(expected_revision,trend,screen,read_db)
+
 if __name__=="__main__":
     report_clock.serve(server)

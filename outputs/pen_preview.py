@@ -146,3 +146,81 @@ def resize(rev,change,plan_id=None):
                         affected=d.detail([target])[0],before_count=len(result['before']),after_count=len(rows),
                         preserved=min(len(result['before']),len(rows)),verified=True,
                         note='A newly allocated ID is provisional until apply. Undo with native_restore_plan and native_restore_apply.')
+
+StyleField=Literal['color','thickness','point_size','ticks_y','show_axis']
+
+def copy_style(rev,source,target,pen,targets,fields):
+    d.w.unique(targets,48)
+    d.check(1<=len(fields)<=5 and len(set(fields))==len(fields) and
+            set(fields)<={'color','thickness','point_size','ticks_y','show_axis'},'select distinct presentation fields')
+    d.check(source.revision==target.revision==rev and pen not in targets,'invalid source or revision')
+    origin=[x for x in source.items if x.id==pen]
+    d.check(len(origin)==1 and origin[0].path[3]==source.trend and origin[0].scope=='project','select one project pen')
+    row=origin[0]
+    d.check(all(k in row.values and k not in row.locked for k in fields),'unavailable template field')
+    style={k:row.values[k] for k in fields}
+    selected=[x for x in target.items if x.id in targets]
+    d.check(len(selected)==len(targets) and all(x.scope=='project' for x in selected),'select target project pens')
+    changes=[Patch(id=x.id,fields=style) for x in selected]
+    result=preview(rev,target.trend,changes,target)
+    result.update(source='editor',template_trend=source.trend,template_pen=pen,style=style)
+    if result['valid'] and 'color' in fields:
+        colors={}
+        for x in target.items:
+            if x.values.get('visible') is not True:continue
+            color=style['color'] if x.id in targets else x.values.get('color')
+            if isinstance(color,str):colors.setdefault(color.lower(),[]).append(x.id)
+        for ids in colors.values():
+            if len(ids)>1 and set(ids)&set(targets):
+                result['warnings'].append(dict(code='same_visible_color',pens=ids))
+    return result
+
+def style_template(rev,trend,pen,targets,fields,target_trend):
+    src=Snapshot.model_validate(d.pens(rev,trend))
+    dest=src if target_trend in (None,trend) else Snapshot.model_validate(d.pens(rev,target_trend))
+    return copy_style(rev,src,dest,pen,targets,fields)
+
+def trend_review(data,coverage=None):
+    rows=data['items']
+    findings=[]
+    origins={}
+    palette={}
+    wires=[]
+    if coverage is not None:
+        wires=[x for x in coverage['consumers'] if x.get('widget')==data['trend']]
+        d.check(wires or not any(x['values'].get('source_id') for x in rows),'screen has no direct reference pins for trend')
+    pins=Counter(x['signal'] for x in wires)
+    output=[]
+    for row in rows:
+        key=row['id']
+        v=row['values']
+        sid=v.get('source_id')
+        if not sid:findings.append(dict(code='unbound_or_indirect',pens=[key]))
+        else:origins.setdefault(sid,[]).append(key)
+        if v.get('visible') is True and isinstance(v.get('color'),str):
+            palette.setdefault(v['color'].lower(),[]).append(key)
+        if v.get('autoscale') is False:
+            lo,hi=v.get('min_y'),v.get('max_y')
+            if type(lo) not in (int,float) or type(hi) not in (int,float) or lo>=hi:
+                findings.append(dict(code='invalid_axis',pens=[key]))
+        archive='not_checked'
+        if coverage is not None:
+            archive=next((x['status'] for x in wires if x['signal']==sid),'no_direct_pin')
+            if archive!='configured':findings.append(dict(code='archive_'+archive,pens=[key]))
+        output.append(dict(pen=key,signal=sid,visible=v.get('visible'),color=v.get('color'),archive=archive))
+    for ch,group in [('repeated_source',origins),('same_visible_color',palette)]:
+        for pens in group.values():
+            if len(pens)>1:findings.append(dict(code=ch,pens=pens))
+    if coverage is not None and pins!=Counter(x['signal'] for x in output if x['signal']):
+        findings.append(dict(code='reference_count_mismatch',pens=[]))
+    if not rows:findings.append(dict(code='empty_trend',pens=[]))
+    elif all(x['visible'] is False for x in output):findings.append(dict(code='all_hidden',pens=[x['pen'] for x in output]))
+    return dict(revision=data['revision'],trend=data['trend'],pens=output,findings=findings,
+                scope='Review hints only. Repeated signals and live-only displays may be intentional. No check of archived values.')
+
+def review(rev,trend,screen,read_db):
+    if __package__:from .native_inspect import archive_coverage
+    else:from native_inspect import archive_coverage
+    data=d.pens(rev,trend)
+    coverage=archive_coverage(rev,[screen],[],read_db) if screen is not None else None
+    return trend_review(data,coverage)

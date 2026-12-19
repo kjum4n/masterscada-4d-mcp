@@ -1,0 +1,22 @@
+from pathlib import Path
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'outputs'))
+import pen_preview as p
+def pen(key,signal,visible=True):
+    return dict(id=key,values=dict(visible=visible,color='#FF0000FF',source_id=signal,autoscale=False,min_y=1,max_y=10))
+def review(rows,coverage=None):
+    return p.trend_review(dict(revision='a'*32,trend=9,items=rows),coverage)
+def codes(result):return sorted({x['code'] for x in result['findings']})
+assert codes(review([]))==['empty_trend']
+assert codes(review([pen(1,3),pen(2,3)]))==['repeated_source','same_visible_color']
+assert codes(review([pen(1,3,False),pen(2,4,False)]))==['all_hidden']
+x=pen(1,3)
+x['values']['max_y']=1
+assert codes(review([x]))==['invalid_axis']
+coverage=dict(consumers=[dict(widget=9,signal=3,status='configured'),dict(widget=8,signal=6,status='disabled')])
+assert not codes(review([pen(1,3)],coverage))
+assert codes(review([pen(1,3),pen(2,4,False)],coverage))==['archive_no_direct_pin','reference_count_mismatch']
+try:review([pen(1,3)],dict(consumers=[]))
+except p.d.p.ToolError:pass
+else:raise AssertionError('incorrect screen accepted')
+print('PASS color and signal conflicts, archives, manual ranges, hidden and missing pens')
