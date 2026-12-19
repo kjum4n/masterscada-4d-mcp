@@ -1584,5 +1584,20 @@ def native_archive_coverage(expected_revision:str,screens:list[StrictInt]|None=N
     """Map archive report columns and reference pins on up to eight screens and eight reports to stored local archive settings. Separate disabled or unbound signals from unsupported inputs."""
     return inspect_native.archive_coverage(expected_revision,screens or [],reports or [],read_db)
 
+@server.tool(annotations=READ_ONLY)
+def native_alarm_bindings(expected_revision:str,ids:list[StrictInt])->dict:
+    """Read local alarm conditions, input providers and dynamic message/severity flags on a temporary editor copy."""
+    return design.alarms(expected_revision,ids=ids)
+
+@server.tool(annotations=READ_ONLY)
+def native_alarm_create_plan(expected_revision:str,definitions:list[design.NewAlarm])->dict:
+    """Try creating 1..24 boolean alarms under the source objects. No replacement of existing alarms. Newly allocated IDs are provisional."""
+    return design.alarms(expected_revision,definitions=definitions)
+
+@server.tool()
+def native_alarm_create_apply(expected_revision:str,definitions:list[design.NewAlarm],plan_id:str)->dict:
+    """Apply verified local alarm definitions as one offline revision. No event generation, acknowledgments or deployment."""
+    return design.alarms(expected_revision,definitions=definitions,plan_id=plan_id)
+
 if __name__=="__main__":
     report_clock.serve(server)

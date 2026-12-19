@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 SUITES = ('readers', 'store', 'check_unit', 'commit_unit', 'diff_unit', 'doctor_unit',
           'export_unit', 'graph_unit', 'lint_unit', 'preview_unit', 'scenario_unit',
-          'screen_unit', 'smoke_unit', 'validate_unit','simulation_unit','st_unit','diagram_unit','blocks_unit','native_unit','topology_unit','advanced_unit','logic_unit','existing_unit','assets_unit','equipment_unit','reports_unit','periods_unit','matrix_unit','existing_reports_unit','workspace_unit','design_unit','pens_unit','pen_preview_unit','online_unit','source_unit','pages_unit','transfer_unit','routes_unit','replay_unit','multitrend_unit','eventlog_unit','signal_archives_unit')
+          'screen_unit', 'smoke_unit', 'validate_unit','simulation_unit','st_unit','diagram_unit','blocks_unit','native_unit','topology_unit','advanced_unit','logic_unit','existing_unit','assets_unit','equipment_unit','reports_unit','periods_unit','matrix_unit','existing_reports_unit','workspace_unit','design_unit','pens_unit','pen_preview_unit','online_unit','source_unit','pages_unit','transfer_unit','routes_unit','replay_unit','multitrend_unit','eventlog_unit','signal_archives_unit','alarm_input_unit')
 
 
 def main():
@@ -26,7 +26,7 @@ def main():
             for file in source.iterdir():
                 if file.suffix != '.py' and file.name not in {
                         'example.json', 'reserve.json', 'validation-errors.json',
-                        'report_example.json','Matrix.cs','matrix_example.json','ExistingReports.cs','FilterProof.cs','report_patch_example.json','Periods.cs','PeriodExport.cs','Reports.cs','Assets.cs','Library.cs','Advanced.cs','Topology.cs','Native.cs','Pens.cs','PenSize.cs','SignalArchive.cs','Design.cs','DesignBench.cs','Graph.cs','lad_example.json','fbd_timers.json','fbd_counters.json','lad_blocks.json','patch_count.json','patch_lad.json','patch_pulse.json','fbd_example.json','lad_edit.json','fbd_edit.json',
+                        'report_example.json','Matrix.cs','matrix_example.json','ExistingReports.cs','FilterProof.cs','report_patch_example.json','Periods.cs','PeriodExport.cs','Reports.cs','Assets.cs','Library.cs','Advanced.cs','Topology.cs','Native.cs','Pens.cs','PenSize.cs','SignalArchive.cs','AlarmInput.cs','Design.cs','DesignBench.cs','Graph.cs','lad_example.json','fbd_timers.json','fbd_counters.json','lad_blocks.json','patch_count.json','patch_lad.json','patch_pulse.json','fbd_example.json','lad_edit.json','fbd_edit.json',
                         'Structured.cs','st_channels.json','st_example.json','Simulation.cs','Program.cs', 'Probe.csproj', 'setup.ps1'}:
                     continue
                 if file.resolve() != file or not file.is_file() or file.stat().st_nlink != 1:

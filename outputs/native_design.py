@@ -464,7 +464,7 @@ def summarize(changes):
     for x in changes:
         kind=x['kind']
         key=x['field']
-        check(key in RULES[kind] or (kind=='archive' and key in ('enabled','template')) or (kind=='pen' and key in ('append','remove')),'unknown summary field')
+        check(key in RULES[kind] or (kind=='alarm' and key=='create') or (kind=='archive' and key in ('enabled','template')) or (kind=='pen' and key in ('append','remove')),'unknown summary field')
         group=fields.setdefault(kind,{})
         group[key]=group.get(key,0)+1
     return dict(utc=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
@@ -484,7 +484,7 @@ def journal_entry(h):
     for name,group in s['fields'].items():
         check(name in RULES and type(group)==dict and group,'invalid summary kind')
         for field,count in group.items():
-            check((field in RULES[name] or (name=='archive' and field in ('enabled','template')) or (name=='pen' and field in ('append','remove'))) and type(count)==int and 1<=count<=s['objects'],'invalid summary count')
+            check((field in RULES[name] or (name=='alarm' and field=='create') or (name=='archive' and field in ('enabled','template')) or (name=='pen' and field in ('append','remove'))) and type(count)==int and 1<=count<=s['objects'],'invalid summary count')
             total+=count
     check(s['objects']<=total<=s['objects']*20,'invalid summary total')
     return dict(out,recorded=True,utc=stamp.strftime('%Y-%m-%dT%H:%M:%SZ'),objects=s['objects'],changes=total,fields=s['fields'])
@@ -557,3 +557,57 @@ def signal_archives(rev,ids=None,targets=None,plan_id=None):
             rows=[dict({k:v for k,v in row.items() if k!='links'},tracked_links=len(row['links'])) for row in result['after']]
             return dict(revision=job if saved else rev,parent_revision=rev,plan_id=token,saved=saved,
                 signals=rows,changes=changes,verified=True,scope='Stored local object attributes. Actual samples require separate Runtime verification.')
+
+class NewAlarm(p.Strict):
+    source:w.Id
+    name:str=Field(min_length=1,max_length=64)
+    message:str=Field(min_length=1,max_length=180)
+    severity:StrictInt=Field(ge=1,le=10)
+
+def alarm_spec(definitions):
+    check(1<=len(definitions)<=24,'select 1..24 alarms')
+    seen=set()
+    for d in definitions:
+        check(re.fullmatch(r'[^\W\d][\w -]*',d.name) and d.name==d.name.strip(),'local alarm name')
+        check(d.message==d.message.strip() and not d.message.startswith(('=','+','-','@'))
+            and all(c.isprintable() and c not in '{}<>\\' for c in d.message),'plain alarm message')
+        check((d.source,d.name.casefold()) not in seen,'duplicate local alarm')
+        seen.add((d.source,d.name.casefold()))
+    return [d.model_dump() for d in definitions]
+
+def verify_alarms(items,results):
+    check(len(items)==len(results),'alarm count')
+    rows=[]
+    for d,x in zip(items,results):
+        a=x['alarm']
+        check(type(x['created'])==bool and [v['id'] for v in a['providers']]==[d['source']]
+            and a['providers'][0]['parent']==a['owner'] and not a['dynamic_message'] and not a['dynamic_severity']
+            and all(a[k]==d[k] for k in ['name','message','severity']),'alarm readback mismatch')
+        rows.append(a)
+    w.unique([a['id'] for a in rows],24)
+    return rows
+
+def alarms(rev,ids=None,definitions=None,plan_id=None):
+    editing=definitions is not None
+    if not editing:w.unique(ids,48)
+    items=alarm_spec(definitions) if editing else None
+    with store.editor_lock():
+        head=w.active(rev)
+        token=m.signature([store.VERSION,'alarm-create',rev,head['files'],items]) if editing else None
+        if plan_id is not None:check(token==plan_id,'alarm plan mismatch')
+        with n.scratch(n.directory(rev),head['files']) as job:
+            def invoke(**args):return store.invoke(job,'native',dict(job=job,alarms=args))
+            if not editing:
+                rows=invoke(ids=ids)
+                check([a['id'] for a in rows]==ids,'alarm read order')
+                return dict(revision=rev,alarms=rows)
+            results=invoke(definitions=items)
+            rows=verify_alarms(items,results)
+            created=[x['alarm']['id'] for x in results if x['created']]
+            if created:check(rows==invoke(ids=[a['id'] for a in rows]),'alarm reopen mismatch')
+            saved=bool(plan_id is not None and created)
+            if saved:
+                summary=summarize([dict(id=i,kind='alarm',field='create') for i in created])
+                n.publish(job,head['rows'],rev,design_summary=summary)
+            return dict(revision=job if saved else rev,parent_revision=rev,plan_id=token,
+                        results=results,created_count=len(created),saved=saved,verified=True)
