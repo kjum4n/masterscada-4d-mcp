@@ -280,7 +280,16 @@ async def check(work,call):
         assert scoped['window']['unresolved_objects']==0
         pairs=await call('runtime_alarm_cycles',**select,page_size=2,pages=8)
         assert pairs['paired_count']>=2 and all(c['object_path']==obj for c in pairs['cycles'])
-        assert len({c['archive_alarm'] for c in pairs['cycles']})==pairs['paired_count']
+        # Repeated activations can share an archive alarm number. Validate both records of each cycle.
+        keys={(c['archive_alarm'],c['activated']) for c in pairs['cycles']}
+        assert len(keys)==pairs['paired_count']
+        assert len({k[0] for k in keys})>=2
+        for c in pairs['cycles']:
+            transitions=[(x['event'],x['timestamp']) for x in scoped['rows'] if x['archive_alarm']==c['archive_alarm']
+                         and x['object_path']==obj and x['message']==c['message'] and x['severity']==c['severity']
+                         and x['active_since']==c['activated']]
+            assert sorted(transitions)==[('activated',c['activated']),('cleared',c['cleared'])]
+        print('Matched archive cycles and distinct numbers',len(keys),len({k[0] for k in keys}),flush=True)
         summary=await call('runtime_alarm_summary',**select,page_size=2,pages=8)
         assert summary['group_count']==2 and all(g['object_path']==obj for g in summary['groups'])
         empty=await call('runtime_alarm_journal',**dict(select,object_path=obj+'.Absent'))

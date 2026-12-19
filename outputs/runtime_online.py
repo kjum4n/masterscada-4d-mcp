@@ -283,12 +283,17 @@ def _collect(tags,samples,stale_ms,seconds,*,compare=False,scale=False):
         return dict(server_utc=instant(now) if now else None,tags=result)
     return observe(p,'Data',query)
 
-def alarms(seconds=0,min_severity=0):
+def parent_path(value):
+    if type(value)==str and 1<=len(value)<=512 and value.isprintable() and value==value.strip():return value
+    return None
+
+def alarms(seconds=0,min_severity=0,by_object=False,object_path=None):
+    scoped=object_filter(by_object,object_path)
     require(0<=seconds<=12 and 0<=min_severity<=65535,'invalid event interval or severity')
     p=profile()
     def query(args):
         fields=[dict(name=k,type=t) for k,t in [('Active','BOOL'),('Message','STRING'),('Severity','INT'),
-                    ('Time','DATE_AND_TIME'),('AlarmId','STRING'),('EventType','STRING'),('UpdateType','STRING'),('EventId','STRING'),('ActiveTime','DATE_AND_TIME'),('SourceName','STRING'),('ExternalPath','STRING'),('SourcePath','STRING')]]
+                    ('Time','DATE_AND_TIME'),('AlarmId','STRING'),('EventType','STRING'),('UpdateType','STRING'),('EventId','STRING'),('ActiveTime','DATE_AND_TIME'),('SourceName','STRING'),('ExternalPath','STRING'),('SourcePath','STRING'),('EventFullObjectName','STRING')]]
         res=post('CreateMonitoredEvents',**args,items=[dict(clientHandle=1,taskId=0,path='',fields=fields,filter='')])
         if res['items'][0]['statusCode']!=0:raise Fault('events_unavailable')
         post('RefreshEvents',**args)
@@ -298,7 +303,7 @@ def alarms(seconds=0,min_severity=0):
         seen=[]
         peak=0
         incomplete=False
-        ambiguous=unmatched=0
+        ambiguous=unmatched=unresolved=0
         end=monotonic()+(seconds or .8)
         for _ in range(110):
             sleep(.12)
@@ -308,28 +313,35 @@ def alarms(seconds=0,min_severity=0):
                 valid(rec['clientHandle']==1)
                 row=rec.get('fields')
                 if not row:continue
-                enabled,msg,priority,ms,alarm,event,change,ident,activated,source,external,path=row
+                valid(type(row)==list and len(row)==len(fields))
+                enabled,msg,priority,ms,alarm,event,change,ident,activated,source,external,path,owner=row
                 valid(type(enabled)==bool and type(msg)==str and type(priority)==int)
                 valid(type(ident) in (str,int) and type(event) in (str,int) and type(alarm) in (str,int))
                 # AlarmId may be 0 until the first event is archived. Match the activation instead.
                 valid(activated is None or type(activated)==int)
-                key=(event,msg,priority,source,external,path,activated or ('id',alarm))
+                if scoped and priority<min_severity:continue
+                owner=parent_path(owner)
+                if owner is None:unresolved+=1
+                if object_path is not None and object_path!=owner:continue
+                details=dict(object_path=owner) if scoped else {}
+                key=(event,msg,priority,owner,source,external,path,activated or ('id',alarm))
                 if activated:instant(activated)
                 if not activated:ambiguous+=1
                 if enabled and key in active:ambiguous+=1
                 if not enabled and key not in active:unmatched+=1
                 updates+=1
-                if enabled:active[key]=dict(message=msg[:256],severity=priority,time_utc=instant(ms),active_since=instant(activated) if activated else None)
+                if enabled:active[key]=dict(**details,message=msg[:256],severity=priority,time_utc=instant(ms),active_since=instant(activated) if activated else None)
                 else:active.pop(key,None)
                 valid(len(active)<=128)
                 peak=max(peak,len(active))
                 if seconds and priority>=min_severity:
                     if len(seen)<256:
-                        seen.append(dict(active=enabled,message=msg[:256],severity=priority,time_utc=instant(ms),
+                        seen.append(dict(**details,active=enabled,message=msg[:256],severity=priority,time_utc=instant(ms),
                             kind=rec.get('recType'),active_since=instant(activated) if activated else None,active_count=len(active)))
                     else:incomplete=True
             if monotonic()>=end and not packet.get('hasMore'):break
-        result=dict(active=[v for v in active.values() if v['severity']>=min_severity],updates=updates,
+        result=dict(active=[v for v in active.values() if v['severity']>=min_severity],updates=updates,unresolved_objects=unresolved,
+                    count_scope='selected' if scoped else 'all_notifications',
                     scope='observed during refresh and subscription only',ambiguous=ambiguous,unmatched_clears=unmatched,
                     pending=bool(packet.get('hasMore')),server_utc=instant(packet['serverTime']))
         if seconds:result.update(events=seen,truncated=incomplete,peak_active=peak)
@@ -1358,7 +1370,7 @@ def alarm_cycles(rows,window,pages,scoped=False):
                          cumulative_ms=sum(r['duration_ms'] for r in cycles)),
         partial=window['possibly_more'] or bool(window.get('unresolved_objects')) or bool(sum(issues.values())-issues['other']))
 
-def alarm_repeats(rows,window,pages,interval_ms,min_count):
+def alarm_repeats(rows,window,pages,interval_ms,min_count,scoped=False):
     from collections import defaultdict
     groups=defaultdict(list)
     ignored=0
@@ -1366,9 +1378,13 @@ def alarm_repeats(rows,window,pages,interval_ms,min_count):
         if row['event']=='other' or not row['message'].strip():
             ignored+=1
             continue
-        groups[row['message'],row['severity']].append(row)
+        path=row.get('object_path') if scoped else None
+        if scoped and path is None:
+            ignored+=1
+            continue
+        groups[row['message'],row['severity'],path].append(row)
     results=[]
-    for (label,severity),items in groups.items():
+    for (label,severity,path),items in groups.items():
         activations=defaultdict(list)
         clears=defaultdict(list)
         for r in items:
@@ -1391,6 +1407,7 @@ def alarm_repeats(rows,window,pages,interval_ms,min_count):
             if len(previous)!=1 or len(bucket)!=1 or len(end)!=1:continue
             if any(x['active_since'] not in (None,x['timestamp']) for x in (previous[0],bucket[0])):continue
             if end[0]['duration_ms'] is None or not times[i-1]<=end[0]['event_ms']<=t:continue
+            if scoped and (end[0]['archive_alarm'] is None or end[0]['archive_alarm']!=previous[0]['archive_alarm']):continue
             gap=t-end[0]['event_ms']
             gaps+=1
             shortest=gap if shortest is None else min(shortest,gap)
@@ -1398,12 +1415,14 @@ def alarm_repeats(rows,window,pages,interval_ms,min_count):
             distinct_activation_times=len(times),ambiguous_times=ambiguous,peak_in_interval=peak,
             peak_first_ms=first,peak_last_ms=last,threshold_reached=peak>=min_count,
             observed_reactivation_gaps=gaps,shortest_clear_to_next_ms=shortest))
+        if scoped:results[-1]['object_path']=path
     results.sort(key=lambda x:(-x['peak_in_interval'],-x['severity'],x['message']))
     hits=sum(x['threshold_reached'] for x in results)
     return dict(window,pages=pages,interval_ms=interval_ms,min_count=min_count,groups=results[:50],
                 ignored_rows=ignored,groups_truncated=len(results)>50,group_count=len(results),
-                groups_over_threshold=hits,assessment='observed' if hits else 'incomplete' if window['possibly_more'] else 'not_observed',
-                scope='Observed distinct activation timestamps in a closed rolling window by full message and severity. Matching labels do not identify devices. Gaps only use unique matched clears.')
+                groups_over_threshold=hits,assessment='observed' if hits else 'incomplete' if window['possibly_more'] or window.get('unresolved_objects') else 'not_observed',
+                scope='Distinct activation times by parent path, label and severity. Gaps require a matching archive alarm number on the clear.' if scoped else
+                'Observed distinct activation timestamps in a closed rolling window by full message and severity. Matching labels do not identify devices. Gaps only use unique matched clears.')
 
 def journal_csv(rows,header,localized,scoped=False):
     import csv,io,unicodedata
@@ -1481,9 +1500,8 @@ def event_window(args,lo,now,limit,min_severity,pages,summary,clock,*,cycles=Fal
         if severity<min_severity:continue
         if scoped:
             path,alarm=row[7:]
-            if type(path)!=str or not 1<=len(path)<=512 or not path.isprintable() or path!=path.strip():
-                unresolved+=1
-                path=None
+            path=parent_path(path)
+            if path is None:unresolved+=1
             if object_path is not None and object_path!=path:continue
             if type(alarm)!=int or not 0<alarm<2**63:alarm=None
         duration=ts-start if op==2 and type(start)==int and 0<start<=ts else None
@@ -1494,7 +1512,7 @@ def event_window(args,lo,now,limit,min_severity,pages,summary,clock,*,cycles=Fal
     result.sort(key=lambda item:item['timestamp'],reverse=True)
     window=dict(start=instant(lo),end=instant(now),clock=clock,examined=len(rows),possibly_more=more)
     if scoped:window.update(unresolved_objects=unresolved,object_filter=object_path)
-    if repeats is not None:return alarm_repeats(result,window,number,*repeats)
+    if repeats is not None:return alarm_repeats(result,window,number,*repeats,scoped=scoped)
     if cycles:return alarm_cycles(result,window,number,scoped)
     if not summary:return dict(window,records=result)
     groups={}

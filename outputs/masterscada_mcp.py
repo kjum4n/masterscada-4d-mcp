@@ -1497,9 +1497,9 @@ def runtime_read(tags:list[str],samples:StrictInt=1,stale_ms:StrictInt=2000)->di
     return online.read(tags,samples,stale_ms)
 
 @server.tool(annotations=READ_ONLY)
-def runtime_active_alarms()->dict:
-    """Read active notifications reported during refresh on the pinned local fixture. Never acknowledges an alarm."""
-    return online.alarms()
+def runtime_active_alarms(min_severity:StrictInt=0,by_object:StrictBool=False,object_path:str|None=None)->dict:
+    """Read active notifications during refresh. Use by_object for parent paths or object_path for an exact filter. No acknowledgements."""
+    return online.alarms(0,min_severity,by_object,object_path)
 
 @server.tool(annotations=READ_ONLY)
 def runtime_history(tag:str,seconds:StrictInt=30,limit:StrictInt=100)->dict:
@@ -1512,10 +1512,10 @@ def runtime_watch(tags:list[str],seconds:StrictInt=2,stale_ms:StrictInt=500)->di
     return online.watch(tags,seconds,stale_ms)
 
 @server.tool(annotations=READ_ONLY)
-def runtime_alarm_trace(seconds:StrictInt=5,min_severity:StrictInt=0)->dict:
-    """Observe a refresh and alarm transitions for 1..12 seconds. Returns up to 256 notifications on the local bench. No acknowledgment."""
+def runtime_alarm_trace(seconds:StrictInt=5,min_severity:StrictInt=0,by_object:StrictBool=False,object_path:str|None=None)->dict:
+    """Observe a refresh and alarm transitions for 1..12 seconds. Up to 256 records. Use by_object to include parent paths. In object mode counts apply to the selected severity and path, otherwise to all notifications. No acknowledgment."""
     online.require(seconds>0,'positive seconds required')
-    return online.alarms(seconds,min_severity)
+    return online.alarms(seconds,min_severity,by_object,object_path)
 
 @server.tool(annotations=READ_ONLY)
 def runtime_history_page(tag:str,seconds:StrictInt=30,limit:StrictInt=100,cursor:str|None=None)->dict:
@@ -1898,9 +1898,11 @@ def runtime_trend_compare(reference:str,measured:str,absolute_tolerance:StrictIn
 
 @server.tool(annotations=READ_ONLY)
 def runtime_alarm_repeats(interval_ms:StrictInt,min_count:StrictInt=3,seconds:StrictInt=60,
-                          min_severity:StrictInt=0,page_size:StrictInt=100,pages:StrictInt=4)->dict:
-    """Find frequent archived alarm activations in rolling intervals. Group by full message and severity. Report distinct timestamps and observed clear-to-next gaps without identifying equipment or acknowledging alarms."""
-    return online.alarm_history(seconds,page_size,min_severity,pages=pages,repeats=(interval_ms,min_count))
+                          min_severity:StrictInt=0,page_size:StrictInt=100,pages:StrictInt=4,
+                          end_ms:StrictInt|None=None,by_object:StrictBool=False,object_path:str|None=None)->dict:
+    """Find frequent archived alarm activations in rolling intervals. Add by_object for separate parent paths, object_path for an exact filter and end_ms for a fixed UTC end. Group by full message and severity. Report distinct timestamps and observed clear-to-next gaps without identifying equipment or acknowledging alarms."""
+    return online.alarm_history(seconds,page_size,min_severity,pages=pages,repeats=(interval_ms,min_count),
+                                end_ms=end_ms,by_object=by_object,object_path=object_path)
 
 @server.tool(annotations=READ_ONLY)
 def runtime_trend_table(pens:list[online.TablePen],seconds:StrictInt=60,step_ms:StrictInt=0,max_gap_ms:StrictInt=2000,

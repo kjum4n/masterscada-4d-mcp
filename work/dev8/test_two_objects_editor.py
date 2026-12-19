@@ -44,18 +44,31 @@ async def test(rev,sources,signals,lab):
 async def inspect(folder,outputs):
     async with client.connect(profile='runtime') as (_,call):
         with ThreadPoolExecutor(max_workers=1) as worker:
-            work=worker.submit(design.n.demo_bench.run,s,folder,outputs,{'finish':[0,205]}, {},
+            work=worker.submit(design.n.demo_bench.run,s,folder,outputs,{'finish':[0,265]}, {},
                                judge=lambda rows:dict(samples=len(rows)),diagnostics=True)
             trace=folder/'bench/trace.jsonl'
             while not trace.exists() or trace.stat().st_size<40:
                 if work.done():raise RuntimeError(work.result())
                 await asyncio.sleep(.1)
-            await asyncio.sleep(12)
+            live=await call('runtime_alarm_trace',seconds=11,min_severity=8,by_object=True)
+            assert not live['ambiguous'] and not live['unmatched_clears'] and not live['unresolved_objects']
+            assert live['peak_active']==2 and not live['active']
+            assert [x['active_count'] for x in live['events']]==[1,2,1,0]
+            print('PASS live simultaneous transitions per parent',flush=True)
+            await asyncio.sleep(3)
             journal=await call('runtime_alarm_journal',seconds=30,min_severity=8,by_object=True)
             selection=dict(seconds=30,end_ms=journal['window']['end_ms'])
             paths=sorted({r['object_path'] for r in journal['rows']})
             assert len(paths)==2 and all(r['message']=='Same level' for r in journal['rows'])
             assert {k.split('.')[-1] for k in paths}=={'ProcessBench','SecondBench'}
+            assert set(paths)=={r['object_path'] for r in live['events']}
+            current=await call('runtime_active_alarms',min_severity=8,by_object=True)
+            assert sorted(r['object_path'] for r in current['active'])==paths
+            selected=await call('runtime_active_alarms',min_severity=8,object_path=paths[0])
+            assert [r['object_path'] for r in selected['active']]==paths[:1]
+            repeats=await call('runtime_alarm_repeats',by_object=True,seconds=30,min_severity=8,interval_ms=12000,min_count=2)
+            assert repeats['groups_over_threshold']==2 and {g['object_path'] for g in repeats['groups']}==set(paths)
+            print('PASS refresh, exact parent filter and repeated transitions per parent',flush=True)
             rules=[dict(message='Same level',severity=8,object_path=k) for k in paths]
             checked=await call('runtime_alarm_check',expected=rules,**selection)
             assert checked['passed'] and all(r['activated'] and r['cleared'] for r in checked['checks'])
@@ -69,6 +82,14 @@ async def inspect(folder,outputs):
                 view=await call('runtime_event_context',tags=['Level'],object_path=path,min_severity=8,**selection)
                 assert view['matched']>=2 and all(r['object_path']==path for r in view['records'])
             print('PASS two owner paths, identical messages, excluded other object, overlap',paired['overlap_ms'],flush=True)
+            await asyncio.sleep(6)
+            twice=await call('runtime_alarm_cycles',by_object=True,seconds=30,min_severity=8)
+            assert twice['paired_count']>=4 and twice['paired_only']['peak_concurrent']==2
+            for parent in paths:
+                complete=[c for c in twice['cycles'] if c['object_path']==parent]
+                assert len(complete)>=2 and len({c['activated'] for c in complete})==len(complete)
+            print('PASS repeated complete cycles, distinct archive numbers',twice['paired_count'],
+                  len({c['archive_alarm'] for c in twice['cycles']}),flush=True)
             stopped=work.result()
             assert stopped['stopped'] and stopped['imitation'] and not stopped['tag_writes']
             assert (await call('runtime_status'))['connection']=='disconnected'
