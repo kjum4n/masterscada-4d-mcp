@@ -1448,9 +1448,10 @@ def native_trend_swap(expected_revision:str,trend:StrictInt,first:StrictInt,seco
     return design.swap(expected_revision,trend,first,second)
 
 @server.tool(annotations=READ_ONLY)
-def native_address_preview(expected_revision:str,ids:list[StrictInt],prefix:str,replacement:str)->dict:
-    """Prepare literal NodeId or OID prefix changes on selected channels. Requires a common prefix. No credential access or connection."""
-    return design.address_preview(expected_revision,ids,prefix,replacement)
+def native_address_preview(expected_revision:str,ids:list[StrictInt],prefix:str,replacement:str,
+                           neighbors:list[StrictInt]|None=None)->dict:
+    """Preview literal OPC UA NodeId or SNMP OID prefix changes. Supply unchanged neighbors to check collisions per immediate parent. Up to 48 channels total. No connection or writes."""
+    return design.address_preview(expected_revision,ids,prefix,replacement,neighbors)
 
 @server.tool()
 def native_alarm_test(expected_revision:str,alarm:StrictInt)->dict:
@@ -1738,7 +1739,7 @@ native_programs native_read native_algorithm_read native_algorithm_diagnose nati
 native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
 native_report_catalog native_report_read native_report_sources native_report_processing_check native_report_binding_check native_report_reference_check native_report_filter_review native_report_compare native_report_audit
 native_screen_bindings native_popup_routes native_screen_pair_suggest native_screen_pattern_preview native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_pen_theme native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
-modbus_map_check modbus_map_compare modbus_table_review modbus_readdress_preview""".split()
+native_address_preview address_map_review native_modbus_map modbus_map_check modbus_map_compare modbus_table_review modbus_readdress_preview""".split()
 }
 
 def limited_server(profile):
@@ -1893,6 +1894,17 @@ def native_report_flow_plan(expected_revision:str,report:StrictInt,settings:list
 def native_report_flow_apply(expected_revision:str,report:StrictInt,settings:list[workspace.FlowSetting],plan_id:str)->dict:
     """Save a verified offline revision matching native_report_flow_plan. No changes to sources, captions or formulas."""
     return workspace.flow_edit(expected_revision,report,settings,plan_id)
+
+@server.tool(annotations=READ_ONLY)
+def native_modbus_map(expected_revision:str,module:StrictInt|None=None,include_types:StrictBool=False,
+                      align32:StrictBool=False,offset:StrictInt=0,limit:StrictInt=50)->dict:
+    """List offline candidate register maps, or inspect one module ID using explicit stored fields. Include module types only by opt-in. Flag overlaps and missing defaults. Generated names use Channel_<ID>. No transport or device access."""
+    return modbus_map.native_map(expected_revision,module,include_types,align32,offset,limit,read_db)
+
+@server.tool(annotations=READ_ONLY)
+def address_map_review(rows:list[design.AddressRow])->dict:
+    """Review supplied offline OPC UA NodeId or SNMP OID values and proposed replacements for collisions per owner. Compare up to 512 rows. Only channel IDs are returned. No file, network or project operations."""
+    return design.address_review(rows)
 
 if __name__=="__main__":
     main()

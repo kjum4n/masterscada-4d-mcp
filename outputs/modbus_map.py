@@ -1,4 +1,4 @@
-"""Offline address calculations on supplied engineering rows. No transport or file access."""
+"""Offline address calculations on supplied rows and stored project settings. No device transport."""
 from collections import defaultdict
 from typing import Literal
 from pydantic import BaseModel,ConfigDict,Field,StrictInt
@@ -64,6 +64,107 @@ def evaluate(rows,align32,addresses):
 def audit(rows,align32=False):
     check_names(rows)
     return evaluate(rows,align32,[offset(r.address) for r in rows])
+
+def stored_maps(q):
+    """Read only the three stored addressing fields. Do not infer any driver defaults."""
+    kinds=dict(q("select name,typeid from types"))
+    required=('MasterSCADA.System.Channel','MasterSCADA.System.ChannelSettings','MasterSCADA.System.Setting')
+    if any(k not in kinds for k in required):return {},0
+    own=kinds['Own']
+    parents=q("""select first 32001 i.itemid,t.name,l.sourceid
+from items i join types t on t.typeid=i.typeid
+left join links l on l.targetid=i.itemid and l.typeid=?
+where t.name in ('MasterSCADA.System.Channel','MasterSCADA.System.ChannelGroup','GroupItem',
+                 'MasterSCADA.System.IOModule','MasterSCADA.System.IOModuleType')""",own)
+    require(len(parents)<=32000,'too many channel owners')
+    settings=q("""select first 32001 c.itemid,k."VALUE",substring(v."VALUE" from 1 for 48)
+from items c join links h on h.sourceid=c.itemid and h.typeid=?
+join items s on s.itemid=h.targetid and s.typeid=?
+join links a on a.sourceid=s.itemid and a.typeid=?
+join items z on z.itemid=a.targetid and z.typeid=?
+join propsstr k on k.itemid=z.itemid and k.typeid=?
+left join propsstr v on v.itemid=z.itemid and v.typeid=?
+where c.typeid=? and k."VALUE" in ('Region','Address','DataType')""",
+        own,kinds['MasterSCADA.System.ChannelSettings'],own,kinds['MasterSCADA.System.Setting'],
+        kinds['RefName'],kinds['MasterSCADA.Var.InitialValue'],kinds['MasterSCADA.System.Channel'])
+    require(len(settings)<=32000,'too many channel fields')
+    return module_maps(parents,settings)
+
+def module_maps(parents,settings):
+    nodes=defaultdict(list)
+    props=defaultdict(lambda:defaultdict(list))
+    for i,kind,parent in parents:nodes[i].append((kind,parent))
+    for i,k,v in settings:props[i][k].append(v)
+    modules=defaultdict(dict)
+    orphaned=0
+    owners={'MasterSCADA.System.IOModule':'module','MasterSCADA.System.IOModuleType':'module_type'}
+    for i,rows in nodes.items():
+        if rows[0][0]!='MasterSCADA.System.Channel':continue
+        parent=i
+        seen=set()
+        for _ in range(64):
+            if parent in seen or len(nodes.get(parent,()))!=1:break
+            seen.add(parent)
+            kind,up=nodes[parent][0]
+            if kind in owners:
+                modules[(parent,owners[kind])][i]=props[i]
+                break
+            if parent!=i and kind not in ('GroupItem','MasterSCADA.System.ChannelGroup'):break
+            parent=up
+        else:parent=None
+        if set(props[i])=={'Region','Address','DataType'} and (parent is None or
+                len(nodes.get(parent,()))!=1 or nodes[parent][0][0] not in owners):orphaned+=1
+    return {key:rows for key,rows in modules.items() if any(len(fields)==3 for fields in rows.values())},orphaned
+
+def map_report(index,module,include_types,align32,page_offset,limit):
+    from pydantic import ValidationError
+    maps,orphans=index
+    require(0<=page_offset<=32000 and 1<=limit<=100,'invalid catalog page')
+    def explicit(fields):
+        return all(len(fields.get(k,[]))==1 and fields[k][0] is not None for k in ('Region','Address','DataType'))
+    entries=[dict(id=i,kind=kind,channels=len(data),explicit_fields_count=sum(explicit(x) for x in data.values()))
+             for (i,kind),data in sorted(maps.items())
+             if include_types or kind=='module']
+    types=sum(key[1]=='module_type' for key in maps)
+    catalog=dict(module_count=len(maps)-types,module_type_count=types,unresolved_owners=orphans,
+                 scope='Stored Region, Address and DataType fields only. Module types are templates. No inherited defaults, network, or device validation.')
+    if module is None:
+        return dict(catalog,items=entries[page_offset:page_offset+limit],more=page_offset+limit<len(entries),total=len(entries))
+    found=[x for x in entries if x['id']==module]
+    require(len(found)==1,'unknown module or excluded module type')
+    item=found[0]
+    data=maps[module,item['kind']]
+    require(1<=len(data)<=512,'select a module of up to 512 channels')
+    accepted=[]
+    skipped=[]
+    for i,fields in sorted(data.items()):
+        missing=[k for k in ('Region','Address','DataType') if len(fields.get(k,[]))!=1 or fields[k][0] is None]
+        if missing:
+            skipped.append(dict(id=i,reason='missing_or_ambiguous',fields=missing))
+            continue
+        try:
+            row=Channel(name='Channel_'+str(i),region=fields['Region'][0],address=offset(fields['Address'][0]),
+                        data_type=fields['DataType'][0])
+            check_names([row])
+        except (ToolError,ValidationError):
+            skipped.append(dict(id=i,reason='unsupported_literal_or_type'))
+            continue
+        accepted.append(row)
+    result=audit(accepted,align32) if accepted else None
+    complete=bool(accepted) and not skipped and not orphans
+    return dict(catalog,module=item,complete=complete,passed=bool(complete and result['valid']),
+                accepted=len(accepted),skipped=skipped,audit=result,
+                channels=[r.model_dump() for r in accepted])
+
+def native_map(revision,module,include_types,align32,offset,limit,read_db):
+    if __package__:from . import native_workspace as w
+    else:import native_workspace as w
+    with w.store.editor_lock():
+        h=w.active(revision)
+        with w.n.scratch(w.n.directory(revision),h['files']) as job:
+            with read_db(next(w.n.directory(job).glob('*.fdb'))) as q:
+                result=map_report(stored_maps(q),module,include_types,align32,offset,limit)
+    return dict(revision=revision,**result)
 
 def move(rows,selected,mode,start,step,delta,align32):
     check_names(rows)

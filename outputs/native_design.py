@@ -460,15 +460,68 @@ def rewrite(rows,prefix,replacement):
         new=replacement+old[len(prefix):]
         check(literal(key,new),'invalid rewritten address')
         parent=x['path'][1]
-        check((parent,key,new) not in seen,'duplicate target in selection')
-        seen.add((parent,key,new))
+        target=(parent,key,address_key(x['driver'],new))
+        check(target not in seen,'duplicate target in selection')
+        seen.add(target)
         items.append(Edit(id=x['id'],kind='channel',fields={key:new}))
     return Batch(items=items).model_dump()
 
-def address_preview(rev,ids,prefix,replacement):
-    rows=operate(rev,ids=ids)['items']
-    return dict(revision=rev,batch=rewrite(rows,prefix,replacement),
-        instructions='Only selected channels were checked. Review target addresses, set allow_driver=true and use native_design_plan.')
+class AddressRow(p.Strict):
+    channel:w.Id
+    owner:w.Id
+    driver:Literal['opcua','snmp']
+    address:str=Field(min_length=1,max_length=512)
+    proposed:str|None=Field(default=None,min_length=1,max_length=512)
+
+def address_key(driver,value):
+    check(literal('oid' if driver=='snmp' else 'node_id',value),'invalid channel address literal')
+    if driver=='snmp':return value.lstrip('.')
+    if ';g=' in value:return value.lower()
+    return value
+
+def address_review(rows):
+    check(1<=len(rows)<=512,'select 1..512 channel rows')
+    w.unique([r.channel for r in rows],512)
+    before={}
+    after={}
+    touched=set()
+    identical=[]
+    for r in rows:
+        key=address_key(r.driver,r.address)
+        next_key=key if r.proposed is None else address_key(r.driver,r.proposed)
+        before.setdefault((r.owner,r.driver,key),[]).append(r.channel)
+        after.setdefault((r.owner,r.driver,next_key),[]).append(r.channel)
+        if next_key!=key:touched.add(r.channel)
+        elif r.proposed is not None:identical.append(r.channel)
+    def collisions(groups):
+        return [dict(owner=k[0],driver=k[1],channels=sorted(ids),changed=any(i in touched for i in ids))
+                for k,ids in groups.items() if len(ids)>1]
+    current=collisions(before)
+    future=collisions(after)
+    return dict(checked=len(rows),before=current,after=future,changed=sorted(touched),equivalent=sorted(identical),
+                valid=not future,blocked=any(x['changed'] for x in future),
+                scope='Supplied channels grouped by immediate parent and driver only. An alias may be intentional. No network access.')
+
+def address_preview(rev,ids,prefix,replacement,neighbors=None):
+    neighbors=neighbors or []
+    w.unique(ids,48)
+    w.unique(ids+neighbors,48)
+    rows=operate(rev,ids=ids+neighbors)['items']
+    by_id={x['id']:x for x in rows}
+    check(len(rows)==len(by_id) and set(by_id)==set(ids+neighbors),'channel selection mismatch')
+    batch=rewrite([by_id[i] for i in ids],prefix,replacement)
+    targets={x['id']:x['fields'] for x in batch['items']}
+    checks=[]
+    for row in rows:
+        driver=row.get('driver')
+        key={'snmp':'oid','opcua':'node_id'}.get(driver)
+        check(row['kind']=='channel' and key in row['values'] and len(row['path'])>=2,'missing or unsupported comparison channel')
+        checks.append(AddressRow(channel=row['id'],owner=row['path'][1],driver=driver,
+                    address=row['values'][key],proposed=targets.get(row['id'],{}).get(key)))
+    result=address_review(checks)
+    return dict(revision=rev,batch=None if result['blocked'] or not result['changed'] else batch,
+                review=result,neighbors=neighbors,
+                instructions='Only selected channels and explicit neighbors were compared. Resolve target conflicts before planning. Review the batch and enable allow_driver only for approved offline edits.')
 
 def summarize(changes):
     """Only counts and public schema keys. Never store raw values in the revision log."""
