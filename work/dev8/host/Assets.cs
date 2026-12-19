@@ -25,7 +25,7 @@ record AssetPatch(long instance,long parameter,string expected,string value);
 record ExtendType(long id,Tag[] fields,int? length);
 record AssetBatch(ShapeSpec[] shapes,string name,Tag[] parameters,string owner,string[] instances,AssetPatch[] changes,Tag[][] presets,ExtendType[] extensions,Step[] panel,long? existing_owner_id=null);
 record TemplateValue(long parameter,string expected,string value);
-record AssetReq(long template,AssetBatch batch,long[] seeds,int depth,Step[] panel=null,TemplateValue[] defaults=null);
+record AssetReq(long template,AssetBatch batch,long[] seeds,int depth,Step[] panel=null,TemplateValue[] defaults=null,long? panel_owner_id=null);
 record Axis(int start,int length);
 record ShapeSpec(string name,string kind,Tag[] fields,string element,Axis[] axes);
 partial class Probe {
@@ -301,6 +301,23 @@ partial class Probe {
         }
         tx.Commit();
         return new{template=type?.Id??0,created,types=types.Select(t=>t.Id).ToArray()};
+    }
+    static bool AddEquipmentPanel(ItemInstance root,AssetReq req){
+        var tree=root.FindChildByRefNameSimple("ObjectRoot");
+        var steps=req.panel;
+        Guard(steps.Length==2 && steps[0].parent.Length==1 && steps[0].op=="screen" && steps[1].op=="bind","equipment panel");
+        var owner=Resolve(tree,steps[0].parent);
+        Guard(owner.Id==req.panel_owner_id && owner.ItemType.TypeName==Obj && LocalOwner(owner,tree),"expected local station");
+        var windows=owner.FindChildByRefNameSimple("Resources")?.FindChildByRefNameSimple("Mnemoschemes");
+        var existing=windows?.Childs.SingleOrDefault(x=>string.Equals(x.DisplayName,steps[0].name,StringComparison.OrdinalIgnoreCase));
+        if(existing!=null){
+            Guard(existing.ItemType.TypeName==WindowType && existing.DisplayName==steps[0].name &&
+                  existing.FindChildByRefNameSimple("Elements")?.Childs.Count()==steps[0].elements.Length,"existing panel conflict");
+            Panel(root,steps,true);
+            return false;
+        }
+        Panel(root,steps,false);
+        return true;
     }
     static object Panel(ItemInstance root,Step[] steps,bool verify){
         var tree=root.FindChildByRefNameSimple("ObjectRoot");

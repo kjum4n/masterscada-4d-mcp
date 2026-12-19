@@ -1754,7 +1754,7 @@ demo_block_create_plan demo_block_list demo_block_patch_plan demo_block_patch_ap
 native_programs native_read native_edit_plan native_edit_apply native_patch_plan native_layout_plan native_patch_apply
 native_enum_plan native_enum_apply native_library native_library_browse native_algorithm_read native_algorithm_diagnose native_algorithm_plan native_algorithm_apply""".split(),
     'objects':_COMMON_OFFLINE+"""native_object_library native_object_plan native_object_apply
-native_template_defaults_plan native_template_defaults_apply native_instance_settings_preview native_equipment_screen
+native_template_defaults_plan native_template_defaults_apply native_instance_settings_preview native_equipment_screen native_equipment_panel_plan native_equipment_panel_apply
 native_screen_bindings native_screen_template_check native_screen_pair_suggest native_screen_layout_review
 native_library native_library_browse native_programs native_signal_archives native_archive_coverage""".split(),
     'reports':_COMMON_OFFLINE+"""demo_rollback demo_report_preview demo_report_list demo_report_read demo_report_plan demo_report_apply demo_report_pdf
@@ -1990,6 +1990,16 @@ def native_journal_review(expected_revision:str,ids:list[StrictInt],expected_mod
     """Check archive mode, configured scope and hidden message lists on 1..48 offline journal controls. Does not prove event delivery."""
     result=design.operate(expected_revision,ids=ids)
     return dict(revision=result['revision'],**design.journal_review(result['items'],expected_mode))
+
+@server.tool(annotations=READ_ONLY)
+def native_equipment_panel_plan(expected_revision:str,template_id:StrictInt,query:assets.eq.PanelQuery)->dict:
+    """Try a new read-only HMI panel for 1..16 existing instances of one template in a top-level station. Reopen the temporary copy and verify every binding. No published revision."""
+    return assets.panel_change(expected_revision,template_id,query)
+
+@server.tool()
+def native_equipment_panel_apply(expected_revision:str,template_id:StrictInt,query:assets.eq.PanelQuery,plan_id:str)->dict:
+    """Commit the checked new display panel for existing equipment in a new offline revision. Never overwrite an existing screen."""
+    return assets.panel_change(expected_revision,template_id,query,plan_id)
 
 if __name__=="__main__":
     main()

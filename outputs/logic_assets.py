@@ -356,6 +356,42 @@ def instance_preview(revision,template,parameters,targets,source,replace_distinc
     data=execute('read',revision,template)
     return transfer_settings(data,parameters,targets,source,replace_distinct)
 
+def panel_layout(data,query):
+    steps,rows=eq.project_panel(data,query)
+    parents={x['parent'] for x in rows}
+    check(len(parents)==1 and len({x['name'].casefold() for x in rows})==len(rows),'select unique instances under one station')
+    for row in rows:
+        fields={p['name']:p for p in row['parameters']}
+        check(fields.get(query.screen.status,{}).get('type')=='BOOL' and
+              fields.get(query.screen.value,{}).get('type') in eq.BASIC-{'BOOL'},'need BOOL status and numeric value')
+    return steps,rows,parents.pop()
+
+def panel_change(revision,template,query,plan_id=None):
+    check(0<template<2**63,'select a template')
+    with n.store.editor_lock():
+        h=n.head()
+        check(h['revision']==revision,'stale revision')
+        with n.scratch(n.directory(revision),h['files']) as job:
+            def invoke(**args):return n.store.invoke(job,'native',dict(job=job,assets=args))
+            before=invoke(template=template)
+            steps,rows,owner=panel_layout(before,query)
+            key=st.digest([n.store.VERSION,'equipment panel',revision,h['files'],template,query.model_dump(),before,steps])
+            if plan_id is not None:check(key==plan_id,'panel plan mismatch')
+            result=invoke(panel=steps,panel_owner_id=owner)
+            created=result['created']
+            check(type(created)==bool,'invalid status')
+            panel=invoke(panel=steps)
+            eq.verify_panel(panel,steps,rows)
+            check(panel['screen']['owner_id']==owner and invoke(template=template)==before,'owner, instance or link drift')
+            saved=created and plan_id is not None
+            if saved:n.publish(job,h['rows'],revision)
+            return dict(revision=job if saved else revision,parent=revision,template=template,owner_id=owner,
+                        plan_id=key,status=('created' if saved else 'create') if created else 'unchanged',
+                        verified=True,saved=saved,instances=query.instance_ids,name=query.screen.name,
+                        screen_id=panel['screen']['id'] if saved or not created else None,
+                        bindings=len(panel['bindings']['bindings']),elements=len(panel['screen']['elements']),
+                        svg=eq.svg(steps,rows))
+
 def execute(mode,revision,template=0,batch=None,plan=None,seeds=None,depth=2,probe=None):
     check(0<=template<2**63,'template ID')
     if mode=='deps':check(seeds and len(set(seeds))==len(seeds)<=32 and all(0<x<2**63 for x in seeds) and 1<=depth<=6,'1..32 seed IDs and depth 1..6')

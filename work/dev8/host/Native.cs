@@ -109,6 +109,11 @@ partial class Probe {
         if(r.assets!=null){
             var a=r.assets;
             if(a.seeds!=null)return AssetDependencies(project.RootItem,a);
+            if(a.panel!=null && a.panel_owner_id.HasValue){
+                var created=AddEquipmentPanel(project.RootItem,a);
+                if(created)service.SaveProject();
+                return new{created};
+            }
             if(a.panel!=null)return Panel(project.RootItem,a.panel,true);
             if(a.defaults!=null){
                 var summary=WriteDefaults(project.RootItem,a);
