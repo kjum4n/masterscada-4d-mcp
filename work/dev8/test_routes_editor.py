@@ -12,6 +12,20 @@ async def run(rev,screen):
         print(data['counts'],len(data['issues']),flush=True)
         assert data['counts']==dict(display=16,command=10)
         by_name={r['name']:r for r in data['items']}
+        start=by_name['Пуск_1']['widget']
+        stop=by_name['Стоп_1']['widget']
+        expected=dict(expected_revision=rev,screen=screen,ids=[start,stop])
+        def move(x):return dict(items=[dict(id=start,kind='graphic',fields=dict(x=x))])
+        touching=await call('native_screen_layout_review',**expected,batch=move(51))
+        assert touching['clear'] and not touching['before_counts'] and len(touching['command_ids'])==2
+        overlap=await call('native_screen_layout_review',**expected,batch=move(52))
+        assert overlap['counts']==dict(command_overlap=1) and overlap['findings'][0]['area']==64
+        outside=await call('native_screen_layout_review',**expected,batch=move(900))
+        assert outside['findings'][0]['overflow']==dict(right=12)
+        all_ids=sorted({r['widget'] for r in data['items']})
+        current=await call('native_screen_layout_review',**dict(expected,ids=all_ids))
+        assert current['selected']==26 and len(current['command_ids'])==10
+        print('PASS preview touch, 1px command overlap, 12px clipping and 26 unchanged widgets',current['counts'],flush=True)
         for i in (1,2):
             for name in ('Пуск','Стоп'):
                 item=by_name[name+'_'+str(i)]
@@ -45,7 +59,9 @@ with s.editor_lock():
                 shutil.copyfile(f,dest/'outputs'/f.name)
             client.entry=dest/'outputs/masterscada_mcp.py'
             lab=dest/'work/dev8/lab'
-            shutil.copytree(s.lab/'bin/fb_x64',lab/'bin/fb_x64')
+            shutil.copytree(s.lab/'bin',lab/'bin')
+            shutil.copytree(s.lab/'Configs',lab/'Configs')
+            (lab/'user').mkdir()
             (lab/'jobs').mkdir()
             (lab/'current.txt').write_text('baseline')
             rev=stage.name

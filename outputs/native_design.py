@@ -860,3 +860,114 @@ def analog_template(rev,source,targets,fields,copy_priorities=False,prefix_messa
     preview=prepare_scale_template(origin,rows,fields,copy_priorities,prefix_messages)
     return dict(revision=rev,**preview,plan_arguments=dict(expected_revision=rev,edits=preview['edits'])
                 if preview['edits'] else None)
+
+def layout_findings(screen,widgets,commands):
+    from itertools import combinations
+    def size(v):
+        return type(v) in (int,float) and isfinite(v)
+    def box(row):
+        vals=row['values']
+        keys=('x','y','width','height')
+        if not all(size(vals.get(k)) for k in keys) or min(vals['width'],vals['height'])<=0:return None
+        return tuple(vals[k] for k in keys)
+    viewport=screen['values']
+    bounded=all(size(viewport.get(k)) and viewport[k]>0 for k in ('width','height'))
+    findings=[]
+    boxes={}
+    if not bounded:findings.append(dict(issue='unknown_screen_size',ids=[screen['id']]))
+    for wdg in widgets:
+        i=wdg['id']
+        bounds=box(wdg)
+        if bounds is None:
+            findings.append(dict(issue='unknown_geometry',ids=[i]))
+            continue
+        x,y,w,h=bounds
+        boxes[i]=bounds
+        if bounded:
+            distances=dict(left=-x,top=-y,right=x+w-viewport['width'],bottom=y+h-viewport['height'])
+            clipped={k:v for k,v in distances.items() if v>0}
+            if clipped:findings.append(dict(issue='outside_screen',ids=[i],overflow=clipped))
+    for a,b in combinations(sorted(boxes),2):
+        x,y,w,h=boxes[a]
+        u,v,r,s=boxes[b]
+        dx=min(x+w,u+r)-max(x,u)
+        dy=min(y+h,v+s)-max(y,v)
+        if dx<=0 or dy<=0:continue
+        findings.append(dict(issue='command_overlap' if {a,b}&commands else 'overlap',ids=[a,b],
+                             width=dx,height=dy,area=dx*dy))
+    return findings
+
+def layout_review(rows,commands,batch=None):
+    from collections import Counter
+    from copy import deepcopy
+    screen,*widgets=rows
+    check(screen['kind']=='screen' and widgets and all(x['kind'] in ('graphic','trend','journal') and
+          len(x['path'])>=3 and x['path'][2]==screen['id'] for x in widgets),'select direct controls of one screen')
+    initial=layout_findings(screen,widgets,commands)
+    current=deepcopy(rows)
+    selection={x['id']:x for x in current}
+    if batch:
+        for edit in validate(batch)['items']:
+            row=selection.get(edit['id'])
+            keys=set(edit['fields'])
+            check(row and row['kind']==edit['kind'] and keys and keys<={'x','y','width','height'}
+                  and keys<=set(row['editable']),'select editable geometry within this selection')
+            row['values'].update(edit['fields'])
+    after=layout_findings(current[0],current[1:],commands)
+    def key(event):return event['issue'],tuple(event['ids'])
+    prior={key(x):x for x in initial}
+    remaining={key(x) for x in after}
+    for record in after:
+        old=prior.get(key(record))
+        record['status']='new' if old is None else 'unchanged' if old==record else 'changed'
+    resolved=[x for x in initial if key(x) not in remaining]
+    after.sort(key=lambda x:(x['status']=='unchanged',not bool(set(x['ids'])&commands),x['ids']))
+    return dict(screen=screen['id'],selected=len(widgets),command_ids=sorted(commands),
+                proposed=batch is not None,clear=not after,before_counts=dict(Counter(x['issue'] for x in initial)),
+                counts=dict(Counter(x['issue'] for x in after)),status_counts=dict(Counter(x['status'] for x in after)),
+                findings=after[:100],resolved=resolved[:100],resolved_count=len(resolved),
+                truncated=len(after)>100 or len(resolved)>100,
+                scope='Selected direct controls only. Stored rectangles, no rotation, runtime visibility, stacking or hit testing.')
+
+def grid_preview(rows,commands,count,columns,x,y,gap_x,gap_y):
+    check(2<=count<len(rows) and 1<=columns<=count,'select at least two controls and a valid column count')
+    check(all(type(v)==int and 0<=v<=16384 for v in (x,y,gap_x,gap_y)),'invalid grid origin or spacing')
+    selected=rows[1:count+1]
+    widths=[0]*columns
+    heights=[0]*((count+columns-1)//columns)
+    for i,row in enumerate(selected):
+        dims=row['values']
+        check(all(type(dims.get(k)) in (int,float) and 0<dims[k]<=16384 for k in ('width','height')),
+              'explicit widget size required')
+        widths[i%columns]=max(widths[i%columns],dims['width'])
+        heights[i//columns]=max(heights[i//columns],dims['height'])
+    positions=[]
+    changes=[]
+    for i,row in enumerate(selected):
+        line,col=divmod(i,columns)
+        target=dict(x=round(x+sum(widths[:col])+gap_x*col,4),y=round(y+sum(heights[:line])+gap_y*line,4))
+        fields={k:v for k,v in target.items() if row['values'].get(k)!=v}
+        positions.append(dict(id=row['id'],**target))
+        if fields:changes.append(Edit(id=row['id'],kind=row['kind'],fields=fields))
+    batch=Batch(items=changes) if changes else None
+    review=layout_review(rows,commands,batch)
+    return dict(positions=positions,changed=len(changes),review=review,blocked=not review['clear'],
+                batch=validate(batch) if batch and review['clear'] else None,
+                library_confirmation_required=any(x['scope']=='library' for x in selected))
+
+def review_screen(rev,screen,ids,batch,read_db,grid=None):
+    if __package__:from . import native_inspect as inspect
+    else:import native_inspect as inspect
+    check(1<=len(ids)<=47,'select 1..47 controls')
+    w.unique([screen,*ids],48)
+    with store.editor_lock():
+        h=w.active(rev)
+        with n.scratch(n.directory(rev),h['files']) as job:
+            with read_db(next(n.directory(job).glob('*.fdb'))) as q:
+                routes=inspect.screen_data(q,screen)
+            commands={row['widget'] for row in routes if row['direction']=='command' and row['widget'] in ids}
+            query=dict(items=[dict(id=i) for i in [screen,*ids]])
+            rows=store.invoke(job,'native',dict(job=job,design=query))
+            check([row['id'] for row in rows]==[screen,*ids],'selection mismatch')
+            if grid is not None:return dict(revision=rev,**grid_preview(detail(rows),commands,**grid))
+            return dict(revision=rev,**layout_review(detail(rows),commands,batch))

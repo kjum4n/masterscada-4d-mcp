@@ -1736,7 +1736,7 @@ runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_ala
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
 native_report_catalog native_report_read native_report_sources native_report_binding_check native_report_reference_check native_report_compare native_report_audit
-native_screen_bindings native_screen_template_check native_trend_pens native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
+native_screen_bindings native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
 modbus_map_check modbus_map_compare modbus_table_review modbus_readdress_preview""".split()
 }
 
@@ -1788,6 +1788,19 @@ def runtime_counter_review(tag:str,seconds:StrictInt=60,max_gap_ms:StrictInt=500
                            modulus:StrictInt|StrictFloat|None=None,max_rate_per_second:StrictInt|StrictFloat|None=None)->dict:
     """Review one numeric cumulative meter for decreases, rate violations, gaps and possible wraps. Modulus is the first excluded value and requires a maximum rate. Only accepted non-decreasing intervals contribute."""
     return online.counter_review(tag,seconds,max_gap_ms,modulus,max_rate_per_second)
+
+@server.tool(annotations=READ_ONLY)
+def native_screen_layout_review(expected_revision:str,screen:StrictInt,ids:list[StrictInt],batch:design.Batch|None=None)->dict:
+    """Review 1..47 direct widgets, highlight command overlaps and clipping before and after optional geometry edits from native_design_layout. Include stationary neighbors. Static rectangles only. Does not apply changes."""
+    return design.review_screen(expected_revision,screen,ids,batch,read_db)
+
+@server.tool(annotations=READ_ONLY)
+def native_screen_grid_preview(expected_revision:str,screen:StrictInt,ids:list[StrictInt],columns:StrictInt,
+                               x:StrictInt,y:StrictInt,gap_x:StrictInt=8,gap_y:StrictInt=8,
+                               neighbors:list[StrictInt]|None=None)->dict:
+    """Place widgets row by row in ID list order without resizing. Include stationary neighbors to check conflicts. Up to 47 total direct widgets. Pass a clear batch to native_design_plan for independent verification."""
+    grid=dict(count=len(ids),columns=columns,x=x,y=y,gap_x=gap_x,gap_y=gap_y)
+    return design.review_screen(expected_revision,screen,ids+(neighbors or []),None,read_db,grid)
 
 if __name__=="__main__":
     main()
