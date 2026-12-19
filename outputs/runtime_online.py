@@ -13,7 +13,7 @@ else:import demo_store as store
 
 URL='http://127.0.0.1:8045'
 TYPES={'INT','DINT','REAL','LREAL','BOOL'}
-METHODS=frozenset('GetState|Login|Logout|CreateDataSubscription|DeleteDataSubscription|CreateMonitoredDataItems|PublishData|HistoryReadRaw|CreateEventSubscription|DeleteEventSubscription|CreateMonitoredEvents|PublishEvents|GetArchiveItems|GetArchivedEvents|RefreshEvents'.split('|'))
+METHODS=frozenset('GetState|Login|Logout|CreateDataSubscription|DeleteDataSubscription|CreateMonitoredDataItems|PublishData|HistoryReadRaw|CreateEventSubscription|DeleteEventSubscription|CreateMonitoredEvents|PublishEvents|GetArchiveItems|GetArchivedEvents|RefreshEvents|GetTaskStatistics'.split('|'))
 lock=Lock()
 
 def require(ok,why):
@@ -195,21 +195,40 @@ def watch(tags,seconds=2,stale_ms=500):
     require(1<=seconds<=5,'invalid seconds')
     return _collect(tags,12,stale_ms,seconds)
 
-def _collect(tags,samples,stale_ms,seconds,*,compare=False):
+SCALE_KINDS={1:'Hi',2:'HiHi',3:'Lo',4:'LoLo',9:'ActiveHiHi',10:'ActiveHi',11:'ActiveLo',12:'ActiveLoLo'}
+
+def published_point(rec,typ,now,stale_ms):
+    row=point(rec,typ,now,stale_ms)
+    omitted='statusCode' not in rec and rec.get('value') is not None
+    return dict(row,status_encoding='implicit_zero' if omitted else
+                'explicit' if row['quality_code'] is not None else 'unknown',
+                timestamp_origin='unverified' if row['source_ms'] is not None else 'absent')
+
+def scale_read(tags,seconds):
+    p=profile()
+    require(1<=seconds<=5 and 1<=len(tags)<=4 and all(t in p['tags'] and p['tags'][t][1]!='BOOL' for t in tags),
+            'select 1..4 allowed numeric aliases for 1..5 seconds')
+    return _collect(tags,1,2000,seconds,scale=True)
+
+def _collect(tags,samples,stale_ms,seconds,*,compare=False,scale=False):
     p=profile()
     require(1<=len(tags)<=16 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),'select unique allowed aliases')
     require(1<=samples<=12 and 1<=stale_ms<=86400000,'invalid samples or stale_ms')
     requested=tags[:]
-    markers=p.get('confirmations',{}) if seconds and not compare else {}
+    markers=p.get('confirmations',{}) if seconds and not compare and not scale else {}
     tags=list(dict.fromkeys(tags+[markers[k] for k in tags if k in markers]))
     def query(args):
         items=[dict(itemId=p['tags'][t][0],type=p['tags'][t][1],taskId=0,path='',clientHandle=i+1,
                     timestampsToReturn='Source',queueSize=12,dataSourceId='MPLCDataSource') for i,t in enumerate(tags)]
+        if scale:
+            for item in items:item.update(withScaleParams=True,withScaleActive=True)
         res=post('CreateMonitoredDataItems',**args,items=items)['items']
         valid(type(res)==list and len(res)==len(tags))
         codes={r['clientHandle']:r['statusCode'] for r in res}
         valid(set(codes)==set(range(1,len(tags)+1)) and all(type(x)==int for x in codes.values()))
         rows={i:[] for i in codes}
+        limits={i:{} for i in codes}
+        activity={i:{} for i in codes}
         cursor=0
         end=monotonic()+(seconds or 4)
         now=None
@@ -222,15 +241,39 @@ def _collect(tags,samples,stale_ms,seconds,*,compare=False):
             for r in packet.get('recs',[]):
                 i=r['clientHandle']
                 valid(type(i)==int and i in rows and codes[i]==0)
+                kind=r.get('type',0)
+                valid(type(kind)==int and (kind==0 or kind in SCALE_KINDS))
+                if kind:
+                    if scale:
+                        limits[i][kind]=r
+                        if kind>=9:
+                            v=r.get('value')
+                            valid(type(v)==bool or v is None)
+                            status=r.get('statusCode')
+                            if v is not None and (status is None or status==0):
+                                key=SCALE_KINDS[kind]
+                                flags=activity[i].setdefault(key,dict(observed_true=False,observed_false=False))
+                                flags['observed_true' if v else 'observed_false']=True
+                    continue
                 rows[i].append(r)
                 rows[i]=rows[i][-(128 if seconds else samples):]
             sleep(.06)
         result={}
         for i,t in enumerate(tags,1):
             typ=p['tags'][t][1]
-            points=[point(r,typ,now,stale_ms) for r in rows[i]]
+            points=[published_point(r,typ,now,stale_ms) for r in rows[i]]
             result[t]=dict(type=typ,monitored_item_status=codes[i],samples=points,
                 state='rejected' if codes[i] else 'observed' if points else 'no_data')
+        if scale:
+            for i,t in enumerate(tags,1):
+                entry=result[t]
+                readings=entry.pop('samples')
+                fields={SCALE_KINDS[k]:published_point(rec,'BOOL' if k>=9 else entry['type'],now,stale_ms)
+                        for k,rec in limits[i].items()}
+                entry.update(last=readings[-1] if readings else None,scale=fields,activity=activity[i],
+                             unobserved=[key for key in SCALE_KINDS.values() if key not in fields])
+            return dict(server_utc=instant(now) if now else None,tags=result,
+                        scope='Last fields and observed flags in this subscription. Unobserved is not disabled. No acknowledgments.')
         if compare:
             return compare_archive(p,requested,result,dict(sessionId=args['sessionId']),now)
         if seconds:
@@ -891,3 +934,63 @@ def threshold_review(tag,direction,threshold,reset,seconds,max_gap_ms,min_span_m
     data.pop('session')
     rows=data.pop('samples')
     return dict(data,records=len(rows),**excursions(rows,direction,threshold,reset,max_gap_ms,min_span_ms))
+
+def parse_tasks(data):
+    from math import isfinite
+    rows=data['tasks']
+    server=data['serverTime']
+    instant(server)
+    valid(type(rows)==list and len(rows)<=128)
+    out={}
+    fields={'period':'period_ms','avgPeriod':'mean_period_ms','minPeriod':'min_period_ms','maxPeriod':'max_period_ms',
+        'lastCycle':'last_work_ms','avgWorkTime':'mean_work_ms','minWorkTime':'min_work_ms','maxWorkTime':'max_work_ms',
+        'memory':'memory_bytes','errors':'errors','allTime':'total_work_ms','count':'cycles'}
+    for row in rows:
+        identifier,code=row['taskId'],row['code']
+        valid(type(identifier)==int and 0<=identifier<2**63 and identifier not in out and
+              type(code) in (int,float) and 0<=code<2**32 and int(code)==code)
+        task=out[identifier]=dict(task_id=identifier,code=int(code))
+        if code:continue
+        for source,key in fields.items():
+            value=row.get(source)
+            valid(value is None or type(value) in (int,float) and isfinite(value) and value>=0)
+            if key in ('cycles','errors') and value is not None:
+                valid(value==int(value) and value<2**53)
+                value=int(value)
+            task[key]=value
+        period=task['period_ms']
+        peak=task['max_work_ms']
+        task['peak_above_period']=peak>period if period and peak is not None else None
+    return server,out
+
+def task_window(start,finish):
+    t0,first=start
+    t1,last=finish
+    valid(t1>t0)
+    result=[]
+    for key in sorted(set(first)|set(last)):
+        a,b=first.get(key),last.get(key)
+        row=dict(b or dict(task_id=key),cycle_delta=None,error_delta=None)
+        if not a:state='appeared'
+        elif not b:state='missing'
+        elif a['code'] or b['code']:state='unavailable'
+        elif any(x['cycles'] is None for x in (a,b)):state='unknown'
+        elif any(a[k] is not None and b[k] is not None and a[k]>b[k] for k in ('cycles','errors','total_work_ms')):
+            state='counter_reset'
+        else:
+            row['cycle_delta']=b['cycles']-a['cycles']
+            if a['errors'] is not None and b['errors'] is not None:row['error_delta']=b['errors']-a['errors']
+            state='advancing' if row['cycle_delta'] else 'unchanged'
+        result.append(dict(row,observation=state))
+    return dict(start_utc=instant(t0),end_utc=instant(t1),observed_ms=t1-t0,tasks=result,
+        scope='Local Runtime task statistics. Peaks may precede this window. An unchanged counter does not establish a fault.')
+
+def task_statistics(seconds):
+    p=profile()
+    require(1<=seconds<=5,'select 1..5 seconds')
+    def query(args):
+        def collect():return parse_tasks(post('GetTaskStatistics',**args,getAll=True))
+        start=collect()
+        sleep(seconds)
+        return task_window(start,collect())
+    return observe(p,None,query)

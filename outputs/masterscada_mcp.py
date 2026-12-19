@@ -1654,5 +1654,15 @@ def runtime_threshold_review(tag:str,direction:Literal['high','low'],threshold:S
     """Find historical high or low excursions using separate entry and reset levels. Unknown quality, duplicate times and gaps split observations. No changes to alarms or tags."""
     return online.threshold_review(tag,direction,threshold,reset,seconds,max_gap_ms,min_span_ms)
 
+@server.tool(annotations=READ_ONLY)
+def runtime_task_statistics(seconds:StrictInt=1)->dict:
+    """Read two samples of local Runtime task statistics 1..5 seconds apart. Compare cycle and error counters, work times, configured periods and reported memory. No task changes."""
+    return online.task_statistics(seconds)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_scale_read(tags:list[str],seconds:StrictInt=1)->dict:
+    """Subscribe to numeric scale thresholds and their active flags for 1..4 allowed tags. Separate reported fields from unobserved settings. No acknowledgment or writes."""
+    return online.scale_read(tags,seconds)
+
 if __name__=="__main__":
     report_clock.serve(server)

@@ -27,7 +27,7 @@ def main():
     unit['variables'].append(dict(name='Confirm',direction='output',type='INT',initial='0'))
     unit['body']+='\nHeld := TRUE;\nPaused := TRUE;\nIF ScanNo < 23 THEN Confirm := ScanNo; END_IF;'
     unit['body']+='\nInterlock := (ScanNo MOD 100 >= 25) AND (ScanNo MOD 100 < 75);'
-    steps['design_test']['design'].update(seed_alarm=True,seed_archive=True)
+    steps['design_test']['design'].update(seed_alarm=True,seed_archive=True,seed_scale='--scale' in sys.argv)
     with store.editor_lock():
         src,base=store.checked('baseline')
         with store.stage_from(src,base['sha256']) as stage:
@@ -52,7 +52,27 @@ async def exercise(folder,outputs):
                     if work.done():raise RuntimeError(work.result())
                     time.sleep(.1)
                 return work
-            work=start(folder,265,lambda rows:d.judge_trace(rows,scale))
+            if '--scale' in sys.argv:
+                work=start(folder,115,lambda rows:dict(scans=len(rows)))
+                observations=[]
+                seen={'ActiveHi':set(),'ActiveLo':set()}
+                for i in range(4):
+                    data=await call('runtime_scale_read',tags=['Level','Raw'],seconds=2)
+                    assert data['connection']=='connected',data
+                    row=data['tags']['Level']
+                    limits={k:r['value'] for k,r in row['scale'].items()}
+                    print('Observed scale',row['last']['value'],limits,flush=True)
+                    observations.append(limits)
+                    for flag in seen:
+                        states=row['activity'].get(flag,{})
+                        if states.get('observed_true'):seen[flag].add(True)
+                        if states.get('observed_false'):seen[flag].add(False)
+                assert work.result()['stopped']
+                assert all(x.get('Hi')==850 and x.get('Lo')==180 for x in observations)
+                assert all(values=={True,False} for values in seen.values()),seen
+                print('PASS AI scale bounds, both active flag states and Runtime shutdown')
+                return
+            work=start(folder,295,lambda rows:d.judge_trace(rows,scale))
             first=await verify_source(call)
             await check(work,call)
             assert await call('runtime_watch',tags=['Held'])==dict(connection='disconnected')
@@ -203,10 +223,19 @@ async def check(work,call):
         assert period['extreme']>=600 and period['clear_ms']>period['last_ms'] and period['observed_span_ms']>0
         print('PASS observed high period',period,flush=True)
         await call('runtime_threshold_review',tag='Fault',direction='low',threshold=0,reset=1,error='numeric alias')
+        stats=await call('runtime_task_statistics',seconds=1)
+        print('Task statistics',stats,flush=True)
+        assert stats['connection']=='connected' and any(x['observation']=='advancing' for x in stats['tasks'])
+        limits=await call('runtime_scale_read',tags=['Level','Raw'],seconds=1)
+        assert limits['connection']=='connected',limits
+        for k,row in limits['tags'].items():
+            assert row['last']['timestamp_origin']=='unverified' and len(row['scale'])+len(row['unobserved'])==8
+            print('Scale',k,sorted(row['scale']),row['last']['status_encoding'],flush=True)
         stale=(await call('runtime_history_page',**args))['next_cursor']
         print('Shutdown',work.result(),flush=True)
         assert (await call('runtime_status'))['connection']=='disconnected'
         assert (await call('runtime_read',tags=['Level']))=={'connection':'disconnected'}
+        assert (await call('runtime_task_statistics'))=={'connection':'disconnected'}
         assert (await call('runtime_archive_compare',tags=['Level']))=={'connection':'disconnected'}
         assert (await call('runtime_history_page',**args,cursor=stale))=={'connection':'disconnected'}
         print('PASS same stdio session detected stopped Runtime, no cached values')

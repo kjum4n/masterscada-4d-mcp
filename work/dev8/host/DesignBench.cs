@@ -33,6 +33,27 @@ partial class Probe{
         Guard(state.DisplayName=="Fault","unexpected source");
         var convert=typeof(MasterSCADA.Scripts.Model.ObjectItem).Assembly.GetType("MasterSCADA.Scripts.Model.ItemConverter",true).GetMethod("GetItem",BindingFlags.Static|BindingFlags.Public);
         var model=(MasterSCADA.Scripts.Model.ObjectItem)convert.Invoke(null,new object[]{owner});
+        if(request.seed_scale){
+            var signal=(MasterSCADA.Scripts.Model.AttributeItem)convert.Invoke(null,new object[]{sensor});
+            if(!verify){
+                using var tx=root.ProjectInstance.ActionManager.CreateTransaction("Synthetic analog limits");
+                signal.ScaleType="Шкала AI";
+                var scale=(MasterSCADA.Scripts.Model.ScaleAIItem)signal.Scale;
+                scale.Minimum=0;
+                scale.Maximum=1200;
+                scale.Hi=850;
+                scale.Lo=180;
+                scale.UseHi=true;
+                scale.UseLo=true;
+                scale.ActiveHi=true;
+                scale.ActiveLo=true;
+                scale.HiText="Synthetic upper limit";
+                scale.LoText="Synthetic lower limit";
+                tx.Commit();
+            }
+            var actual=(MasterSCADA.Scripts.Model.ScaleAIItem)signal.Scale;
+            Guard(actual.UseHi && actual.UseLo && actual.Hi==850 && actual.Lo==180,"synthetic scale mismatch");
+        }
         var records=new List<DesignNode>();
         void Add(string kind,ItemInstance it){
             Guard(it!=null && DesignKind(it)==kind,"unexpected control "+kind);
