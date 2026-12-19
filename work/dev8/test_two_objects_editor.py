@@ -36,10 +36,29 @@ async def test(rev,sources,signals,lab):
                 os.environ['MS4D_DIAGNOSTIC_PROFILE']=json.dumps(dict(url=api.URL,project_id=s.DEMO_GUID,
                     version=str(version),tags={k:[i,t] for i,k,t in outputs}))
                 await inspect(folder,outputs)
+                (lab/'archives').mkdir(exist_ok=True)
+                shutil.copyfile(s.local(folder/'bench/EventsData.db'),lab/'archives/events.db')
+                async with client.connect(profile='review') as (_,read):
+                    await closed_events(read,[r['id'] for r in alarms])
         undo=dict(expected_revision=child,target_revision=rev)
         restore=await call('native_restore_plan',**undo)
         assert (await call('native_restore_apply',**undo,plan_id=restore['plan_id']))['switched']
         print('PASS restored test revision',flush=True)
+
+async def closed_events(read,ids):
+    args=dict(archive='events',selection=dict(min_severity=8,item_ids=ids,contains='Same level'))
+    first=await read('archive_event_journal',**args,limit=2)
+    pin=dict(args,archive_sha256=first['archive_sha256'])
+    rows=first['rows'][:]
+    page=first
+    while page['next_offset'] is not None:
+        page=await read('archive_event_journal',**pin,limit=2,offset=page['next_offset'])
+        rows.extend(page['rows'])
+    assert len(rows)>=8 and len({r['record_id'] for r in rows})==len(rows)
+    assert {r['item_id'] for r in rows}==set(ids)
+    pairs=await read('archive_event_cycles',**pin)
+    assert pairs['paired_count']>=4 and pairs['peak_concurrent']==2 and pairs['overlap_ms']>5000
+    print('PASS closed schema-14 events',len(rows),pairs['paired_count'],pairs['overlap_ms'],flush=True)
 
 async def inspect(folder,outputs):
     async with client.connect(profile='runtime') as (_,call):

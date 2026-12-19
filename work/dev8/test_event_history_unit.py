@@ -1,0 +1,71 @@
+"""Closed event records, full-precision keys and incomplete or ambiguous occurrences."""
+from pathlib import Path
+from contextlib import closing
+from unittest.mock import patch
+import client
+import tempfile,sqlite3,asyncio,shutil
+origin=116444736000000000
+
+def populate(file):
+    with closing(sqlite3.connect(file)) as db:
+        db.executescript("""create table events_sys_props(name,value);
+        insert into events_sys_props values('EventsSchemeVersion','14'),('ProjectID2','fixture');
+        create table events_alarms(ArchiveAlarmId,ItemId);
+        insert into events_alarms values(1,101),(2,102);
+        create table skipped_events_intervals(t_begin,t_end);
+        create table events_recs(RecId,ArchiveAlarmId,Time,ActiveTime,InActiveTime,UpdateType,Severity,Message,Acked,
+                                 UserName default 'PRIVATE_LABEL',Comment default 'PRIVATE_LABEL',UserAddress default 'PRIVATE_LABEL');
+        """)
+        def add(i,alarm,start,stop,op=1):
+            db.execute('insert into events_recs(RecId,ArchiveAlarmId,Time,ActiveTime,InActiveTime,UpdateType,Severity,Message,Acked) values(?,?,?,?,?,?,?,?,?)',
+                       (i,alarm,origin+(stop if op==2 else start),origin+start,origin+stop,op,6,'Давление %',0))
+        add(1,1,10000,40000)
+        add(2,2,12000,30000)
+        add(3,1,10001,20000)
+        add(4,1,10001,20000,2)
+        add(5,2,12000,30000,2)
+        add(6,1,10000,40000,2)
+        add(7,2,45000,47000)
+        add(8,2,45000,47000)
+        add(9,3,49000,50000)
+        db.execute('insert into skipped_events_intervals values(?,?)',(origin+50000,origin+60000))
+        db.commit()
+
+async def test(root):
+    dest=root/'outputs'
+    dest.mkdir()
+    for f in client.entry.parent.glob('*.py'):shutil.copyfile(f,dest/f.name)
+    folder=root/'work/dev8/lab/archives'
+    folder.mkdir(parents=True)
+    path=folder/'events.db'
+    populate(path)
+    with patch.object(client,'entry',dest/client.entry.name):
+        async with client.connect(profile='reports') as (_,call):
+            async def journal(**kw):return await call('archive_event_journal',archive='events',**kw)
+            page=await journal(limit=3)
+            assert 'PRIVATE_LABEL' not in str(page) and page['skipped_intervals']
+            pin=page['archive_sha256']
+            async def cycles(**opts):
+                return await call('archive_event_cycles',archive='events',archive_sha256=pin,selection=opts)
+            rows=page['rows'][:]
+            while page['next_offset'] is not None:
+                page=await journal(offset=page['next_offset'],limit=3,archive_sha256=pin)
+                rows.extend(page['rows'])
+            assert [r['record_id'] for r in rows]==[9,8,7,6,5,4,2,3,1]
+            assert len((await journal(selection=dict(contains='%'),event='cleared'))['rows'])==3
+            assert not (await journal(selection=dict(min_severity=7)))['rows']
+            out=await cycles()
+            assert out['partial'] and out['paired_count']==3 and out['unpaired_rows']['ambiguous']==2
+            assert out['unpaired_rows']['missing_key']==1 and out['overlap_ms']==1.9999
+            good=await cycles(start_ms=1,stop_ms=5,item_ids=[101])
+            assert not good['partial'] and good['peak_concurrent']==2 and good['paired_count']==2
+            assert good['cycles'][1]['duration_ms']==0.9999
+            assert (await cycles(start_ms=2,stop_ms=4))['unpaired_rows']['missing_activation']==2
+            await journal(offset=1,error='pin subsequent')
+            await journal(archive_sha256='wrong',error='archive changed')
+            await journal(selection=dict(stop_ms=4),error='supply both')
+            await journal(selection=dict(item_ids=[1,1]),error='distinct positive')
+            path.with_suffix('.db-wal').touch()
+            await journal(error='closed standalone')
+with tempfile.TemporaryDirectory() as tmp:asyncio.run(test(Path(tmp).resolve()))
+print('PASS schema 14, event pages, exact keys, incomplete pairs, identity exclusion, gap flags and WAL rejection')

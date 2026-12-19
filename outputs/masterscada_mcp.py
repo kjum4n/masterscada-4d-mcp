@@ -1486,6 +1486,8 @@ def native_pen_resize_apply(expected_revision:str,change:pen_preview.Resize,plan
 
 if __package__:from . import modbus_map
 else:import modbus_map
+if __package__:from . import event_history
+else:import event_history
 if __package__:from . import runtime_online as online
 else:import runtime_online as online
 
@@ -1743,7 +1745,7 @@ runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime
 runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_archive_paths runtime_quality_review runtime_state_summary runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_alarm_journal runtime_trend_table runtime_period_preview runtime_change_preview runtime_matrix_preview""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_instance_link_plan native_instance_settings_preview native_dependencies native_library native_library_browse
-native_project_scan native_signal_impact native_history native_journal_review native_archive_template_plan native_design_catalog native_design_read native_design_schema native_design_journal
+native_project_scan native_signal_impact native_history archive_event_journal archive_event_cycles native_journal_review native_archive_template_plan native_design_catalog native_design_read native_design_schema native_design_journal
 native_report_catalog native_report_read native_report_sources native_report_processing_check native_report_binding_check native_report_reference_check native_report_filter_review native_report_compare native_report_audit
 native_screen_report_check native_screen_bindings native_popup_routes native_screen_pair_suggest native_screen_pattern_preview native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_pen_theme native_instance_archive_map native_template_archives native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
 native_address_preview address_map_review native_modbus_map modbus_map_check modbus_map_compare modbus_table_review modbus_readdress_preview""".split()
@@ -1765,7 +1767,7 @@ native_screen_report_check native_screen_bindings native_screen_template_check n
 native_library native_library_browse native_programs native_signal_archives native_archive_coverage""".split(),
     'reports':_COMMON_OFFLINE+"""demo_rollback demo_report_preview demo_report_list demo_report_read demo_report_plan demo_report_apply demo_report_pdf
 native_screen_report_check native_screen_bindings native_report_read native_report_template native_report_edit_plan native_report_edit_apply native_report_catalog native_report_sources
-native_period_plan native_period_apply native_period_read archive_items archive_signal_review archive_period archive_export
+native_period_plan native_period_apply native_period_read archive_items archive_event_journal archive_event_cycles archive_signal_review archive_period archive_export
 native_matrix_plan native_matrix_apply native_matrix_read archive_matrix archive_instance_matrix archive_matrix_export
 native_report_compare native_report_batch_plan native_report_batch_apply native_report_audit native_report_replace_preview
 native_report_reference_check native_report_template_preview native_report_binding_check native_report_rewire_plan native_report_rewire_apply
@@ -2085,6 +2087,18 @@ def archive_instance_matrix(archive:str,archive_sha256:str,table:matrix.Instance
 def archive_signal_review(archive:str,archive_sha256:str,archive_ids:list[StrictInt],audit:design.InstanceWindow)->dict:
     """Audit 1..32 archive IDs from archive_items on a pinned closed copy. Inclusive UTC millisecond bounds up to 31 days. Distinguish shutdown markers from invalid data and exclude duplicate timestamps."""
     return design.archive_signals(archive,archive_sha256,archive_ids,audit)
+
+@server.tool(annotations=READ_ONLY)
+def archive_event_journal(archive:str,selection:event_history.Selection|None=None,
+                          event:Literal['any','activated','cleared','other']='any',archive_sha256:str|None=None,
+                          offset:StrictInt=0,limit:StrictInt=50)->dict:
+    """Read a closed local schema-14 event DB by key. Optional UTC [start_ms,stop_ms), severity range, exact message substring and up to 32 alarm item IDs. Pin all subsequent pages by archive_sha256. No operator identity, comments or commands."""
+    return event_history.journal(archive,selection,event,archive_sha256,offset,limit)
+
+@server.tool(annotations=READ_ONLY)
+def archive_event_cycles(archive:str,archive_sha256:str,selection:event_history.Selection|None=None)->dict:
+    """Match up to 5000 activation and clear transitions in a pinned event DB. Preserve native time precision during matching. Summaries use all complete pairs, list shows latest 100."""
+    return event_history.cycles(archive,archive_sha256,selection)
 
 if __name__=="__main__":
     main()

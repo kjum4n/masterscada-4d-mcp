@@ -170,7 +170,7 @@ def archive_file(key):
     check(not any(os.path.lexists(str(path)+suffix) for suffix in ('-wal','-shm','-journal')),'use a closed standalone SQLite copy')
     return path
 
-def archive_read(path,reader):
+def archive_read(path,reader,*,events=False):
     # Trusted closed copies only. No user SQL, attach, extensions or filesystem output.
     digest=store.sha(path)
     try:
@@ -182,13 +182,18 @@ def archive_read(path,reader):
             until=time.monotonic()+30
             db.set_progress_handler(lambda:int(time.monotonic()>until),10000)
             tables={r[1] for r in db.execute('pragma table_list') if r[0]=='main' and r[2]=='table'}
-            check({'sys_props','data_raw','items','skipped_data_regions'}<=tables,'unsupported archive')
-            props=dict(db.execute("select name,value from sys_props where name in ('SchemeVersion','ProjectID2')"))
-            check(props.get('SchemeVersion')=='6' and props.get('ProjectID2'),'expected MasterSCADA SQLite schema 6')
+            if events:
+                check({'events_sys_props','events_recs','events_alarms','skipped_events_intervals'}<=tables,'unsupported event archive')
+                props=dict(db.execute("select name,value from events_sys_props where name in ('EventsSchemeVersion','ProjectID2')"))
+                check(props.get('EventsSchemeVersion')=='14' and props.get('ProjectID2'),'expected event schema 14')
+            else:
+                check({'sys_props','data_raw','items','skipped_data_regions'}<=tables,'unsupported archive')
+                props=dict(db.execute("select name,value from sys_props where name in ('SchemeVersion','ProjectID2')"))
+                check(props.get('SchemeVersion')=='6' and props.get('ProjectID2'),'expected MasterSCADA SQLite schema 6')
             result=reader(db)
             check(store.sha(path)==digest,'archive changed')
             return dict(result,archive_sha256=digest,project_guid=props['ProjectID2'])
-    except sqlite3.Error as e:raise ToolError('Cannot read schema 6 archive or query budget exceeded') from e
+    except sqlite3.Error as e:raise ToolError('Cannot read SQLite archive or query budget exceeded') from e
 
 def items(key,offset,limit):
     check(0<=offset<=100000 and 1<=limit<=100,'invalid pagination')
