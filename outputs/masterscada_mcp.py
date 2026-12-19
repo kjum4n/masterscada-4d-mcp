@@ -1736,7 +1736,7 @@ runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime
 runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_alarm_journal runtime_trend_table runtime_period_preview runtime_change_preview runtime_matrix_preview""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_instance_settings_preview native_dependencies native_library native_library_browse
-native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
+native_project_scan native_signal_impact native_history native_journal_review native_design_catalog native_design_read native_design_schema native_design_journal
 native_report_catalog native_report_read native_report_sources native_report_processing_check native_report_binding_check native_report_reference_check native_report_filter_review native_report_compare native_report_audit
 native_screen_bindings native_popup_routes native_screen_pair_suggest native_screen_pattern_preview native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_pen_theme native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
 native_address_preview address_map_review native_modbus_map modbus_map_check modbus_map_compare modbus_table_review modbus_readdress_preview""".split()
@@ -1764,7 +1764,7 @@ native_report_compare native_report_batch_plan native_report_batch_apply native_
 native_report_reference_check native_report_template_preview native_report_binding_check native_report_rewire_plan native_report_rewire_apply
 native_report_filter_review native_report_processing_check native_report_flow_plan native_report_flow_apply
 native_signal_archives native_archive_coverage""".split(),
-    'design':_COMMON_OFFLINE+"""native_design_catalog native_design_read native_design_schema native_design_journal native_design_layout native_design_compare
+    'design':_COMMON_OFFLINE+"""native_journal_review native_design_catalog native_design_read native_design_schema native_design_journal native_design_layout native_design_compare
 native_design_plan native_design_apply native_trend_pens native_trend_swap native_pen_preview native_pen_resize_plan native_pen_resize_apply
 native_pen_style_preview native_pen_theme native_trend_review native_address_preview address_map_review
 native_screen_bindings native_popup_routes native_display_swap_plan native_display_swap_apply native_screen_template_check
@@ -1978,6 +1978,12 @@ def runtime_alarm_journal(seconds:StrictInt=60,contains:str='',min_severity:Stri
                           limit:StrictInt=50,cursor:str|None=None,output:Literal['rows','csv','csv_ru']='rows')->dict:
     """Page archived transitions, newest first, from up to 800 recent records on the pinned Runtime. Literal case-insensitive text, inclusive severity and recorded acknowledgement filters are local. Check window.possibly_more even on the last page. No acknowledgements are sent."""
     return online.alarm_journal(seconds,contains,min_severity,max_severity,event,acknowledged,limit,cursor,output)
+
+@server.tool(annotations=READ_ONLY)
+def native_journal_review(expected_revision:str,ids:list[StrictInt],expected_mode:Literal['any','archive','current']='any')->dict:
+    """Check archive mode, configured scope and hidden message lists on 1..48 offline journal controls. Does not prove event delivery."""
+    result=design.operate(expected_revision,ids=ids)
+    return dict(revision=result['revision'],**design.journal_review(result['items'],expected_mode))
 
 if __name__=="__main__":
     main()

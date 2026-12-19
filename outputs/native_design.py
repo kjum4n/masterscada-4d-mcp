@@ -32,7 +32,8 @@ RULES={
  'screen':COMMON,
  'graphic':dict(**WIDGET,text='plain',font_size=(6,144),font_color='color',bold='bool',italic='bool'),
  'trend':dict(**WIDGET,ticks=(2,100),tick_height=(1,60),axis_width=(0.25,10),resample=(0,86400),bad_color='color',scrollbar='bool'),
- 'journal':dict(**WIDGET,show_filter='bool',show_legend='bool',show_toolbar='bool',show_status='bool'),
+ 'journal':dict(**WIDGET,show_filter='bool',show_legend='bool',show_toolbar='bool',show_status='bool',
+                autoscroll='bool',show_list='bool',show_tree='bool',show_scrollbar='bool',show_selection='bool'),
  'alarm':dict(message='plain',severity=(1,10)),
  'limits':{},
  'archive':dict(deadband=(0,1e10),percent='bool',min_ms=(0,86400000),max_ms=(1,86400000),on_change='bool',on_shutdown='bool',all_samples='bool'),
@@ -101,6 +102,28 @@ def detail(rows):
         'values':row['after'],'links':row['links'][:128],'link_count':len(row['links']),
         'archive_users':row['consumers'][:128],'archive_user_count':len(row['consumers']),
         'editable':sorted(set(RULES[row['kind']]).intersection(row['after'])-set(row['locked']))} for row in rows]
+
+def journal_review(items,mode):
+    reports=[]
+    for row in items:
+        check(row['kind']=='journal','select journal controls only')
+        v=row['values']
+        issues=[]
+        archive=v.get('use_archive')
+        actual='unknown' if archive is None else 'archive' if archive else 'current'
+        if actual=='unknown':issues.append('mode_unresolved')
+        elif mode!='any' and actual!=mode:issues.append('mode_mismatch')
+        glob=v.get('global_scope')
+        obj=v.get('object_override_present')
+        scope='node' if glob is True else ('unknown' if glob is None or obj is None else 'object_override' if obj else 'owner_subtree')
+        if scope=='unknown':issues.append('scope_unresolved')
+        if glob and obj:issues.append('global_and_object')
+        if 'show_list' in row['locked'] or v.get('show_list') is None:issues.append('list_visibility_unresolved')
+        elif not v['show_list']:issues.append('message_list_hidden')
+        reports.append(dict(id=row['id'],template=row['template'],archive_mode=actual,configured_scope=scope,
+                            time_filter=v.get('time_filter'),issues=issues))
+    return dict(items=reports,with_findings=sum(bool(x['issues']) for x in reports),
+                expected_mode=mode,coverage='Static flags only. Message filters, permissions, target identity and Runtime visibility are not verified.')
 
 def operate(rev,ids=None,batch=None,plan_id=None):
     if batch is not None:

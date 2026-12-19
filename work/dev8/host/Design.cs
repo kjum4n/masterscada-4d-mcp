@@ -55,7 +55,8 @@ partial class Probe {
                 if(Widget(it) is "Текст" or "Кнопка" or "Кнопка с фиксацией")
                     Add("text=Designer.Font.Text font_size=Designer.Font.Size font_color=Designer.Font.Stroke bold=Designer.Font.Bold italic=Designer.Font.Italic");
                 break;
-            case "journal":Add("show_filter=FilterVisibility show_legend=ShowLegend show_toolbar=ToolbarVisibility show_status=ShowStatusBar");break;
+            case "journal":Add("show_filter=FilterVisibility show_legend=ShowLegend show_toolbar=ToolbarVisibility show_status=ShowStatusBar autoscroll=Autoscroll show_list=GridVisibility show_scrollbar=ShowVerticalScrollBar show_selection=IsChecked");
+                defs.Add("show_tree","Дерево выбора объектов");break;
             case "trend":Add("ticks=TickCountX tick_height=TickHeightX axis_width=AxisThicknessX resample=ResampleInterval bad_color=ColorUnreliableLine scrollbar=ShowVerticalScrollbar");break;
             case "pen":
                 Add("source_id=~source color=@Designer.Element.Stroke visible=@Designer.Layer.IsVisible constant=@DrawConstant");
@@ -185,6 +186,20 @@ partial class Probe {
                         if(v!=null && (v is string || v.GetType().IsPrimitive || v is decimal))data[kv.Key]=v;
                         else if(!locked.Contains(kv.Key))locked.Add(kv.Key);
                     }catch{if(!locked.Contains(kv.Key))locked.Add(kv.Key);}
+                }
+                if(kind=="journal"){
+                    // Diagnostic fields are deliberately absent from KeysFor and cannot be written.
+                    void ReadFlag(string name,string key){
+                        try{
+                            if(!DynamicField(it,key) && ReadDesignValue(it,key) is bool value)data[name]=value;
+                        }catch{ /* A missing property is not evidence of a disabled flag. */ }
+                    }
+                    ReadFlag("global_scope","IsGlobal");
+                    ReadFlag("use_archive","UseArchive");
+                    ReadFlag("time_filter","UseTimeFilter");
+                    try{
+                        if(!DynamicField(it,"ObjectUID"))data["object_override_present"]=ReadDesignValue(it,"ObjectUID")!=null;
+                    }catch{ /* Unresolved object. */ }
                 }
                 return data;
             }
