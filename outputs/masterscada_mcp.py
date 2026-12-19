@@ -1820,7 +1820,7 @@ def main():
 @server.tool(annotations=READ_ONLY)
 def runtime_alarm_cycles(seconds:StrictInt=60,min_severity:StrictInt=0,page_size:StrictInt=100,pages:StrictInt=4,
                           end_ms:StrictInt|None=None,by_object:StrictBool=False,object_path:str|None=None)->dict:
-    """Match archived activations and clears across pages by full message, severity and activation time. Return latest 50 cycles, counts of unmatched rows and overlap of paired intervals only. No current state inference or acknowledgements. Set by_object to require a parent path and matching archive alarm number. An exact object_path implies by_object. Use end_ms for a fixed UTC end in epoch milliseconds."""
+    """Match archived activations and clears across pages by full message, severity and activation time. Return latest 50 cycles, counts of unmatched rows and overlap of paired intervals only. No current state inference or acknowledgements. Set by_object to require a parent path and matching archive alarm number. An exact object_path implies by_object. Scoped results include distinct-object overlap and the top 25 objects and pairs by duration across all matched cycles. Use end_ms for a fixed UTC end in epoch milliseconds."""
     return online.alarm_history(seconds,page_size,min_severity,pages=pages,cycles=True,end_ms=end_ms,by_object=by_object,object_path=object_path)
 
 @server.tool(annotations=READ_ONLY)

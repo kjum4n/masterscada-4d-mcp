@@ -78,6 +78,11 @@ async def inspect(folder,outputs):
             paired=cycles['paired_only']
             assert {r['object_path'] for r in cycles['cycles']}==set(paths)
             assert paired['peak_concurrent']==2 and paired['overlap_ms']>5000
+            overlap=cycles['object_overlap']
+            assert overlap['object_count']==overlap['peak_objects']==2 and overlap['pair_count']==1
+            assert overlap['multiple_objects_ms']==overlap['pairs'][0]['overlap_ms']==paired['overlap_ms']
+            assert {r['object_path'] for r in overlap['objects']}==set(paths)
+            print('PASS distinct-object overlap',overlap['multiple_objects_ms'],flush=True)
             for path in paths:
                 view=await call('runtime_event_context',tags=['Level'],object_path=path,min_severity=8,**selection)
                 assert view['matched']>=2 and all(r['object_path']==path for r in view['records'])
@@ -85,6 +90,7 @@ async def inspect(folder,outputs):
             await asyncio.sleep(6)
             twice=await call('runtime_alarm_cycles',by_object=True,seconds=30,min_severity=8)
             assert twice['paired_count']>=4 and twice['paired_only']['peak_concurrent']==2
+            assert twice['object_overlap']['pairs'][0]['overlap_ms']==twice['paired_only']['overlap_ms']
             for parent in paths:
                 complete=[c for c in twice['cycles'] if c['object_path']==parent]
                 assert len(complete)>=2 and len({c['activated'] for c in complete})==len(complete)

@@ -1458,6 +1458,55 @@ def alarm_check(expected,seconds,page_size,pages,end_ms=None):
     if result.get('connection')!='connected':return result
     return compare_alarms(expected,result)
 
+def object_overlap(intervals):
+    """Summarize only complete cycles. Collapse intervals by owning path before intersecting."""
+    from itertools import combinations
+    events={}
+    merged={}
+    owners=[]
+    for path,times in sorted(intervals.items()):
+        spans=[]
+        for lo,hi in sorted(times):
+            if lo>=hi:continue
+            if spans and lo<=spans[-1][1]:
+                spans[-1]=(spans[-1][0],max(hi,spans[-1][1]))
+            else:spans.append((lo,hi))
+        merged[path]=spans
+        for lo,hi in spans:
+            events[lo]=events.get(lo,0)+1
+            events[hi]=events.get(hi,0)-1
+        owners.append(dict(object_path=path,paired_cycles=len(times),intervals=len(spans),
+                           active_ms=sum(b-a for a,b in spans),longest_ms=max((b-a for a,b in spans),default=0)))
+    depth=peak=union=overlap=last=0
+    for t,delta in sorted(events.items()):
+        if depth>0:union+=t-last
+        if depth>1:overlap+=t-last
+        depth+=delta
+        peak=max(peak,depth)
+        last=t
+    pairs=[]
+    for first,second in combinations(merged,2):
+        left,right=merged[first],merged[second]
+        i=j=total=count=longest=0
+        while i<len(left) and j<len(right):
+            a,b=left[i]
+            c,d=right[j]
+            dt=min(b,d)-max(a,c)
+            if dt>0:
+                total+=dt
+                count+=1
+                longest=max(longest,dt)
+            if b<=d:i+=1
+            if d<=b:j+=1
+        if total:pairs.append((total,first,second,count,longest))
+    pairs.sort(key=lambda x:(-x[0],x[1],x[2]))
+    owners.sort(key=lambda r:(-r['active_ms'],r['object_path']))
+    return dict(peak_objects=peak,any_active_ms=union,multiple_objects_ms=overlap,
+        single_object_ms=union-overlap,object_count=len(owners),objects=owners[:25],objects_truncated=len(owners)>25,
+        pair_count=len(pairs),pairs_truncated=len(pairs)>25,
+        pairs=[dict(first=a,second=b,overlap_ms=t,intervals=n,longest_ms=m) for t,a,b,n,m in pairs[:25]],
+        scope='Complete pairs only. Per-object unions, half-open intervals. Pair totals overlap when three or more objects are active.')
+
 def alarm_cycles(rows,window,pages,scoped=False):
     """Match only unambiguous pairs. Times are integer milliseconds on half-open intervals."""
     pairs={}
@@ -1480,6 +1529,7 @@ def alarm_cycles(rows,window,pages,scoped=False):
         group=pairs.setdefault((r['message'],r['severity'],start,key),{'activated':[],'cleared':[]})
         group[event].append(r)
     cycles=[]
+    intervals={}
     deltas={}
     for (label,severity,start,key),pair in pairs.items():
         a,b=pair['activated'],pair['cleared']
@@ -1491,7 +1541,9 @@ def alarm_cycles(rows,window,pages,scoped=False):
             lo,hi=a[0]['event_ms'],b[0]['event_ms']
             cycles.append(dict(message=label[:256],label_truncated=len(label)>256,severity=severity,
                                activated=start,cleared=b[0]['timestamp'],duration_ms=hi-lo))
-            if scoped:cycles[-1].update(object_path=key[0],archive_alarm=key[1])
+            if scoped:
+                cycles[-1].update(object_path=key[0],archive_alarm=key[1])
+                intervals.setdefault(key[0],[]).append((lo,hi))
             deltas[lo]=deltas.get(lo,0)+1
             deltas[hi]=deltas.get(hi,0)-1
     peak=overlap=union=depth=last=0
@@ -1502,7 +1554,8 @@ def alarm_cycles(rows,window,pages,scoped=False):
         peak=max(peak,depth)
         last=t
     cycles.sort(key=lambda r:r['cleared'],reverse=True)
-    return dict(window,pages=pages,matched=len(rows),unpaired_rows=issues,
+    breakdown=dict(object_overlap=object_overlap(intervals)) if scoped else {}
+    return dict(window,pages=pages,matched=len(rows),unpaired_rows=issues,**breakdown,
         key='object path, archive alarm, full message, severity and activation timestamp' if scoped else
             'full message, severity and activation timestamp, not equipment identity',
         paired_count=len(cycles),cycles=cycles[:50],cycles_truncated=len(cycles)>50,
