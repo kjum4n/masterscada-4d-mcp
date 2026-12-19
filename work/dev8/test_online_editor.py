@@ -439,6 +439,16 @@ async def check(work,call):
         print('PASS grouped flow preview',amounts,'coverage marked partial',matrix['overall']['partial'],flush=True)
         print('PASS periodic preview',len(rows),'rows, starts',starts,'hourly rate total',amount,flush=True)
         args_fb=dict(reference='Interlock',feedback='Fault',seconds=25,max_gap_ms=6500)
+        pair=dict(tags=['Interlock','Fault'],seconds=25,max_gap_ms=6500)
+        modes=await call('runtime_state_summary',**pair)
+        assert modes['covered_ms']+modes['unknown_ms']==25000 and modes['covered_ms']>=7000
+        assert all(x>0 for x in modes['by_active_count_ms'])
+        assert len(modes['states'])==4 and modes['simultaneous_ms']==modes['all_on_ms']
+        again=await call('runtime_state_summary',**pair,end_ms=modes['end_ms'])
+        assert modes['states']==again['states'] and modes['tags']==again['tags']
+        absent=await call('runtime_state_summary',**dict(pair,tags=['Fault','Frozen']),end_ms=modes['end_ms'])
+        assert absent['unknown_ms']==25000 and absent['all_off_ms'] is None
+        print('PASS four joint BOOL states and unavailable signal',modes['by_active_count_ms'],modes['unknown_ms'],flush=True)
         timing=await call('runtime_feedback_review',**args_fb,timeout_ms=3000)
         print('Feedback edges',timing.get('counts'),timing.get('longest_observed_ms'),flush=True)
         seen=[e for e in timing['events'] if e['outcome']=='within_timeout']

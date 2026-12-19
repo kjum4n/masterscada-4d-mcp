@@ -1615,6 +1615,86 @@ def event_context(tags,seconds,radius_ms,min_severity,limit,end_ms=None,object_p
         return events
     return observe(p,None,query)
 
+def joint_states(series,start,end,max_gap):
+    from collections import Counter
+    tags=list(series)
+    edges={start,end}
+    changes={}
+    for name,points in series.items():
+        times=Counter(r['source_ms'] for r in points)
+        valid(all(start<=t<=end for t in times))
+        edges.update(times)
+        # Values only hold between two good, unique, close samples. Reset at every other edge.
+        events={t:None for t in times}
+        for left,right in zip(points,points[1:]):
+            a,b=left['source_ms'],right['source_ms']
+            valid(a<=b)
+            if times[a]==times[b]==1 and b-a<=max_gap and all(
+                    r['quality']=='good' and type(r['value']) is bool for r in (left,right)):
+                events[a]=left['value']
+        changes[name]=events
+    current={t:None for t in tags}
+    durations=Counter()
+    runs=Counter()
+    longest=Counter()
+    missing=Counter()
+    count=[0]*(len(tags)+1)
+    last=None
+    run=0
+    unknown=0
+    axis=sorted(edges)
+    for a,b in zip(axis,axis[1:]):
+        for name in tags:
+            if a in changes[name]:current[name]=changes[name][a]
+        dt=b-a
+        absent=[k for k,v in current.items() if v is None]
+        if absent:
+            unknown+=dt
+            for name in absent:missing[name]+=dt
+            last=None
+            continue
+        state=tuple(t for t in tags if current[t])
+        if state!=last:
+            runs[state]+=1
+            run=0
+        run+=dt
+        last=state
+        longest[state]=max(longest[state],run)
+        durations[state]+=dt
+        count[len(state)]+=dt
+    covered=sum(count)
+    valid(covered+unknown==end-start and covered==sum(durations.values()))
+    states=[dict(active=list(k),duration_ms=durations[k],segments=runs[k],longest_ms=longest[k])
+            for k in sorted(durations,key=lambda x:(len(x),x))]
+    return dict(states=states,covered_ms=covered,unknown_ms=unknown,complete=not unknown,
+                missing_ms={tag:missing[tag] for tag in tags},by_active_count_ms=count if covered else None,
+                all_off_ms=count[0] if covered else None,simultaneous_ms=sum(count[2:]) if covered else None,
+                all_on_ms=count[-1] if covered else None)
+
+def state_summary(tags,seconds,max_gap_ms,end_ms):
+    require(2<=len(tags)<=6 and len(set(tags))==len(tags),'select 2..6 distinct BOOL aliases')
+    require(1<=seconds<=300 and 1<=max_gap_ms<=300000,'invalid interval or gap')
+    p=profile()
+    require(all(t in p['tags'] and p['tags'][t][1]=='BOOL' for t in tags),'select approved BOOL aliases')
+    def query(args):
+        now,info=archive_index(p,tags,args)
+        end=archive_end(end_ms,now,seconds)
+        start=end-seconds*1000
+        series={}
+        metadata={}
+        for tag in tags:
+            row,meta=info[tag]
+            points=[]
+            if row['state']=='indexed':
+                lo,hi=max(start,row['first_ms']),min(end,row['last_ms'])
+                if lo<=hi:points,_=raw_points(args,meta,'BOOL',lo,hi,True)
+            series[tag]=points
+            metadata[tag]=dict(state=row['state'],records=len(points),**sample_evidence(points))
+        return dict(start_ms=start,end_ms=end,start_utc=instant(start),end_utc=instant(end),
+                    max_gap_ms=max_gap_ms,tags=metadata,**joint_states(series,start,end,max_gap_ms),
+                    scope='Common covered time only. BOOL left hold. Segments are observed spans, not start counts. Missing times may overlap.')
+    return observe(p,None,query)
+
 def period_totals(points,typ,start,end,max_gap,rate):
     from collections import Counter
     from math import fsum

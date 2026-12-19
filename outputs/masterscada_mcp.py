@@ -1740,7 +1740,7 @@ runtime_watch runtime_alarm_trace runtime_history_page runtime_trend_review
 runtime_observation_review runtime_archive_catalog runtime_trend_set runtime_metrics
 runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archive_totals
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
-runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_archive_paths runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_alarm_journal runtime_trend_table runtime_period_preview runtime_change_preview runtime_matrix_preview""".split(),
+runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_archive_paths runtime_state_summary runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_alarm_journal runtime_trend_table runtime_period_preview runtime_change_preview runtime_matrix_preview""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_instance_link_plan native_instance_settings_preview native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_journal_review native_archive_template_plan native_design_catalog native_design_read native_design_schema native_design_journal
@@ -2047,6 +2047,11 @@ def native_archive_template_plan(expected_revision:str,preset:design.ArchivePres
 def native_archive_template_apply(expected_revision:str,preset:design.ArchivePreset,plan_id:str)->dict:
     """Save a verified archive template on an offline revision, without assigning it to any signals."""
     return design.archive_preset(expected_revision,preset,plan_id)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_state_summary(tags:list[str],seconds:StrictInt=60,max_gap_ms:StrictInt=5000,end_ms:StrictInt|None=None)->dict:
+    """Summarize simultaneous operating states for 2..6 approved BOOL archives. Count common time, all-off, overlaps and unknown time in a fixed window."""
+    return online.state_summary(tags,seconds,max_gap_ms,end_ms)
 
 if __name__=="__main__":
     main()
