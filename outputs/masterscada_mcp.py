@@ -1604,9 +1604,10 @@ def native_alarm_create_apply(expected_revision:str,definitions:list[design.NewA
     return design.alarms(expected_revision,definitions=definitions,plan_id=plan_id)
 
 @server.tool(annotations=READ_ONLY)
-def runtime_alarm_summary(seconds:StrictInt=60,min_severity:StrictInt=0,page_size:StrictInt=100,pages:StrictInt=4)->dict:
-    """Rank archived event groups by activation count. Up to 8 pages and 800 records per call. Counts include only examined rows. Groups are labels, not unique devices. No acknowledgments."""
-    return online.alarm_history(seconds,page_size,min_severity,pages=pages,summary=True)
+def runtime_alarm_summary(seconds:StrictInt=60,min_severity:StrictInt=0,page_size:StrictInt=100,pages:StrictInt=4,
+                          end_ms:StrictInt|None=None,by_object:StrictBool=False,object_path:str|None=None)->dict:
+    """Rank archived event groups by activation count. Up to 8 pages and 800 records per call. Counts include only examined rows. Groups are labels, not unique devices. No acknowledgments. Separate labels by archived parent path with by_object. An exact object_path implies by_object. Use end_ms for a fixed UTC end in epoch milliseconds."""
+    return online.alarm_history(seconds,page_size,min_severity,pages=pages,summary=True,end_ms=end_ms,by_object=by_object,object_path=object_path)
 
 @server.tool(annotations=READ_ONLY)
 def runtime_event_context(tags:list[str],seconds:StrictInt=60,radius_ms:StrictInt=2000,min_severity:StrictInt=0,limit:StrictInt=12,end_ms:StrictInt|None=None)->dict:
@@ -1811,9 +1812,10 @@ def main():
     else:service.run()
 
 @server.tool(annotations=READ_ONLY)
-def runtime_alarm_cycles(seconds:StrictInt=60,min_severity:StrictInt=0,page_size:StrictInt=100,pages:StrictInt=4)->dict:
-    """Match archived activations and clears across pages by full message, severity and activation time. Return latest 50 cycles, counts of unmatched rows and overlap of paired intervals only. No current state inference or acknowledgements."""
-    return online.alarm_history(seconds,page_size,min_severity,pages=pages,cycles=True)
+def runtime_alarm_cycles(seconds:StrictInt=60,min_severity:StrictInt=0,page_size:StrictInt=100,pages:StrictInt=4,
+                          end_ms:StrictInt|None=None,by_object:StrictBool=False,object_path:str|None=None)->dict:
+    """Match archived activations and clears across pages by full message, severity and activation time. Return latest 50 cycles, counts of unmatched rows and overlap of paired intervals only. No current state inference or acknowledgements. Set by_object to require a parent path and matching archive alarm number. An exact object_path implies by_object. Use end_ms for a fixed UTC end in epoch milliseconds."""
+    return online.alarm_history(seconds,page_size,min_severity,pages=pages,cycles=True,end_ms=end_ms,by_object=by_object,object_path=object_path)
 
 @server.tool(annotations=READ_ONLY)
 def runtime_event_archive_state(seconds:StrictInt=60)->dict:
@@ -1975,9 +1977,10 @@ def native_instance_settings_preview(expected_revision:str,template_id:StrictInt
 @server.tool(annotations=READ_ONLY)
 def runtime_alarm_journal(seconds:StrictInt=60,contains:str='',min_severity:StrictInt=0,max_severity:StrictInt=65535,
                           event:Literal['any','activated','cleared','other']='any',acknowledged:StrictBool|None=None,
-                          limit:StrictInt=50,cursor:str|None=None,output:Literal['rows','csv','csv_ru']='rows',end_ms:StrictInt|None=None)->dict:
-    """Page archived transitions, newest first, from up to 800 recent records on the pinned Runtime. Literal case-insensitive text, inclusive severity and recorded acknowledgement filters are local. Check window.possibly_more even on the last page. No acknowledgements are sent. Optional end_ms pins the right edge to a past UTC epoch time in milliseconds."""
-    return online.alarm_journal(seconds,contains,min_severity,max_severity,event,acknowledged,limit,cursor,output,end_ms)
+                          limit:StrictInt=50,cursor:str|None=None,output:Literal['rows','csv','csv_ru']='rows',end_ms:StrictInt|None=None,
+                          by_object:StrictBool=False,object_path:str|None=None)->dict:
+    """Page archived transitions, newest first, from up to 800 recent records on the pinned Runtime. Literal case-insensitive text, inclusive severity and recorded acknowledgement filters are local. Check window.possibly_more even on the last page. No acknowledgements are sent. Set by_object to include the parent path and archive alarm number. An exact object_path implies by_object. Use end_ms for a fixed UTC end in epoch milliseconds."""
+    return online.alarm_journal(seconds,contains,min_severity,max_severity,event,acknowledged,limit,cursor,output,end_ms,by_object,object_path)
 
 @server.tool(annotations=READ_ONLY)
 def native_journal_review(expected_revision:str,ids:list[StrictInt],expected_mode:Literal['any','archive','current']='any')->dict:

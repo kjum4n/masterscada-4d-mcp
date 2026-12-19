@@ -272,6 +272,20 @@ async def check(work,call):
         assert clears['rows'] and all(row['event']=='cleared' and row['message']=='Bench threshold'
                                        and 4000<=row['duration_ms']<=6000 for row in clears['rows'])
         print('PASS archive journal',len(entries),'CSV pages, lower priority clears',clears['total'],flush=True)
+        scoped=await call('runtime_alarm_journal',seconds=60,by_object=True)
+        paths={x['object_path'] for x in scoped['rows']}
+        assert len(paths)==1 and next(iter(paths)).endswith('.ProcessBench')
+        obj=next(iter(paths))
+        select=dict(seconds=60,end_ms=scoped['window']['end_ms'],object_path=obj)
+        assert scoped['window']['unresolved_objects']==0
+        pairs=await call('runtime_alarm_cycles',**select,page_size=2,pages=8)
+        assert pairs['paired_count']>=2 and all(c['object_path']==obj for c in pairs['cycles'])
+        assert len({c['archive_alarm'] for c in pairs['cycles']})==pairs['paired_count']
+        summary=await call('runtime_alarm_summary',**select,page_size=2,pages=8)
+        assert summary['group_count']==2 and all(g['object_path']==obj for g in summary['groups'])
+        empty=await call('runtime_alarm_journal',**dict(select,object_path=obj+'.Absent'))
+        assert not empty['rows'] and empty['window']['examined']==scoped['window']['examined']
+        print('PASS archived parent, two groups, exact exclusion, paired alarm numbers',pairs['paired_count'],flush=True)
         report=await call('runtime_alarm_summary',seconds=60,page_size=2,pages=8)
         print('Paged event summary',report,flush=True)
         assert report['pages']>=3 and not report['possibly_more'] and report['matched']>=len(journal['records'])

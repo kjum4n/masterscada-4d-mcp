@@ -1176,7 +1176,15 @@ def trend_set(tags,seconds,bins):
                     scope='Same server time interval. No interpolation. Last, min and max use explicit quality 0 only.')
     return observe(p,None,query)
 
-def alarm_history(seconds=60,limit=100,min_severity=0,*,pages=1,summary=False,cycles=False,repeats=None):
+def object_filter(by_object,object_path):
+    if object_path is None:return by_object
+    require(1<=len(object_path)<=512 and object_path.isprintable() and object_path==object_path.strip(),
+            'invalid archive object path')
+    return True
+
+def alarm_history(seconds=60,limit=100,min_severity=0,*,pages=1,summary=False,cycles=False,repeats=None,
+                  by_object=False,object_path=None,end_ms=None):
+    scoped=object_filter(by_object,object_path)
     require(1<=pages<=8 and limit*pages<=800,'invalid event page budget')
     if repeats is not None:
         interval,count=repeats
@@ -1184,9 +1192,10 @@ def alarm_history(seconds=60,limit=100,min_severity=0,*,pages=1,summary=False,cy
     p=profile()
     require(1<=seconds<=3600 and 1<=limit<=200 and 0<=min_severity<=65535,'invalid alarm window')
     def query(args):
-        now=int(datetime.now(timezone.utc).timestamp()*1000)
+        now=archive_end(end_ms,int(datetime.now(timezone.utc).timestamp()*1000),seconds)
         lo=now-seconds*1000
-        return event_window(args,lo,now,limit,min_severity,pages,summary,'local UTC',cycles=cycles,repeats=repeats)
+        return event_window(args,lo,now,limit,min_severity,pages,summary,'local UTC',cycles=cycles,repeats=repeats,
+                            scoped=scoped,object_path=object_path)
     return observe(p,None,query)
 
 def archive_health(data):
@@ -1283,7 +1292,7 @@ def alarm_check(expected,seconds,page_size,pages):
     if result.get('connection')!='connected':return result
     return compare_alarms(expected,result)
 
-def alarm_cycles(rows,window,pages):
+def alarm_cycles(rows,window,pages,scoped=False):
     """Match only unambiguous pairs. Times are integer milliseconds on half-open intervals."""
     pairs={}
     issues=dict(other=0,missing_key=0,missing_activation=0,missing_clear=0,ambiguous=0)
@@ -1298,11 +1307,15 @@ def alarm_cycles(rows,window,pages):
             (event=='activated' and r['active_since'] not in (None,start))):
             issues['missing_key']+=1
             continue
-        group=pairs.setdefault((r['message'],r['severity'],start),{'activated':[],'cleared':[]})
+        key=(r['object_path'],r['archive_alarm']) if scoped else None
+        if scoped and None in key:
+            issues['missing_key']+=1
+            continue
+        group=pairs.setdefault((r['message'],r['severity'],start,key),{'activated':[],'cleared':[]})
         group[event].append(r)
     cycles=[]
     deltas={}
-    for (label,severity,start),pair in pairs.items():
+    for (label,severity,start,key),pair in pairs.items():
         a,b=pair['activated'],pair['cleared']
         if len(a)>1 or len(b)>1:
             issues['ambiguous']+=len(a)+len(b)
@@ -1312,6 +1325,7 @@ def alarm_cycles(rows,window,pages):
             lo,hi=a[0]['event_ms'],b[0]['event_ms']
             cycles.append(dict(message=label[:256],label_truncated=len(label)>256,severity=severity,
                                activated=start,cleared=b[0]['timestamp'],duration_ms=hi-lo))
+            if scoped:cycles[-1].update(object_path=key[0],archive_alarm=key[1])
             deltas[lo]=deltas.get(lo,0)+1
             deltas[hi]=deltas.get(hi,0)-1
     peak=overlap=union=depth=last=0
@@ -1323,11 +1337,12 @@ def alarm_cycles(rows,window,pages):
         last=t
     cycles.sort(key=lambda r:r['cleared'],reverse=True)
     return dict(window,pages=pages,matched=len(rows),unpaired_rows=issues,
-        key='full message, severity and activation timestamp, not equipment identity',
+        key='object path, archive alarm, full message, severity and activation timestamp' if scoped else
+            'full message, severity and activation timestamp, not equipment identity',
         paired_count=len(cycles),cycles=cycles[:50],cycles_truncated=len(cycles)>50,
         paired_only=dict(peak_concurrent=peak,any_active_ms=union,overlap_ms=overlap,
                          cumulative_ms=sum(r['duration_ms'] for r in cycles)),
-        partial=window['possibly_more'] or bool(sum(issues.values())-issues['other']))
+        partial=window['possibly_more'] or bool(window.get('unresolved_objects')) or bool(sum(issues.values())-issues['other']))
 
 def alarm_repeats(rows,window,pages,interval_ms,min_count):
     from collections import defaultdict
@@ -1376,32 +1391,36 @@ def alarm_repeats(rows,window,pages,interval_ms,min_count):
                 groups_over_threshold=hits,assessment='observed' if hits else 'incomplete' if window['possibly_more'] else 'not_observed',
                 scope='Observed distinct activation timestamps in a closed rolling window by full message and severity. Matching labels do not identify devices. Gaps only use unique matched clears.')
 
-def journal_csv(rows,header,localized):
+def journal_csv(rows,header,localized,scoped=False):
     import csv,io,unicodedata
     buf=io.StringIO(newline='')
     writer=csv.writer(buf,delimiter=';' if localized else ',',quoting=csv.QUOTE_ALL,lineterminator='\r\n')
     fields=('timestamp','event_ms','event','update_type','severity','message','message_truncated',
             'archived_active','acknowledged','active_since','duration_ms')
+    if scoped:fields+=('object_path','archive_alarm')
     if header:writer.writerow(fields)
     for row in rows:
         values=dict(row)
-        msg=''.join(c if c.isprintable() else ' ' for c in row['message'])
-        if unicodedata.normalize('NFKC',msg).lstrip().startswith(('=','+','-','@')):msg="'"+msg
-        values['message']=msg
+        for key in ('message','object_path'):
+            if values.get(key) is None:continue
+            msg=''.join(c if c.isprintable() else ' ' for c in values[key])
+            if unicodedata.normalize('NFKC',msg).lstrip().startswith(('=','+','-','@')):msg="'"+msg
+            values[key]=msg
         writer.writerow(int(values[k]) if type(values[k])==bool else values[k] for k in fields)
     return buf.getvalue()
 
 def alarm_journal(seconds=60,contains='',min_severity=0,max_severity=65535,event='any',
-                  acknowledged=None,limit=50,cursor=None,output='rows',end_ms=None):
+                  acknowledged=None,limit=50,cursor=None,output='rows',end_ms=None,by_object=False,object_path=None):
+    scoped=object_filter(by_object,object_path)
     require(1<=seconds<=3600 and 1<=limit<=100 and 0<=min_severity<=max_severity<=65535,'invalid journal limits')
     require(len(contains)<=128 and contains.isprintable() and contains==contains.strip(),'invalid journal text')
     require(output in ('rows','csv','csv_ru') and event in ('any','activated','cleared','other'),'invalid journal options')
     p=profile()
-    spec=('journal',seconds,contains,min_severity,max_severity,event,acknowledged,limit,output,end_ms,p)
+    spec=('journal',seconds,contains,min_severity,max_severity,event,acknowledged,limit,output,end_ms,by_object,object_path,p)
     needle=contains.casefold()
     def query(args):
         end=archive_end(end_ms,int(datetime.now(timezone.utc).timestamp()*1000),seconds)
-        raw=event_window(args,end-seconds*1000,end,100,min_severity,8,False,'local UTC',journal=True)
+        raw=event_window(args,end-seconds*1000,end,100,min_severity,8,False,'local UTC',journal=True,scoped=scoped,object_path=object_path)
         rows=[]
         for row in raw.pop('records'):
             if row['severity']>max_severity or (event!='any' and row['event']!=event):continue
@@ -1416,12 +1435,14 @@ def alarm_journal(seconds=60,contains='',min_severity=0,max_severity=65535,event
         if output=='rows':data['rows']=rows
         else:
             header=data['offset']==0
-            data.update(header=header,csv=journal_csv(rows,header,output=='csv_ru'))
+            data.update(header=header,csv=journal_csv(rows,header,output=='csv_ru',scoped))
     return data
 
-def event_window(args,lo,now,limit,min_severity,pages,summary,clock,*,cycles=False,repeats=None,journal=False):
+def event_window(args,lo,now,limit,min_severity,pages,summary,clock,*,cycles=False,repeats=None,journal=False,scoped=False,object_path=None):
     fields=[dict(name=n,type=t) for n,t in [('Active','BOOL'),('Message','STRING'),('Severity','INT'),
             ('Time','DATE_AND_TIME'),('ActiveTime','DATE_AND_TIME'),('Acked','BOOL'),('UpdateType','STRING')]]
+    if scoped:fields.extend([dict(name='EventFullObjectName',type='STRING'),dict(name='AlarmId',type='STRING')])
+    unresolved=0
     options=dict(fields=fields,filter='',taskId=0,path='',startTime=lo,endTime=now+1,
                  inverse=True,maxRecs=limit,maxSize=262144)
     rows=[]
@@ -1439,33 +1460,45 @@ def event_window(args,lo,now,limit,min_severity,pages,summary,clock,*,cycles=Fal
         options['continuationPoint']=key
     result=[]
     for row in rows:
-        valid(type(row)==list and len(row)==7)
-        active,msg,severity,ts,start,acked,op=row
+        valid(type(row)==list and len(row)==len(fields))
+        active,msg,severity,ts,start,acked,op=row[:7]
         valid((type(active)==bool or active is None) and (type(acked)==bool or acked is None))
         valid(type(msg)==str and type(severity)==int and type(ts)==int and lo<=ts<=now and type(op)==int)
         if severity<min_severity:continue
+        if scoped:
+            path,alarm=row[7:]
+            if type(path)!=str or not 1<=len(path)<=512 or not path.isprintable() or path!=path.strip():
+                unresolved+=1
+                path=None
+            if object_path is not None and object_path!=path:continue
+            if type(alarm)!=int or not 0<alarm<2**63:alarm=None
         duration=ts-start if op==2 and type(start)==int and 0<start<=ts else None
         result.append(dict(archived_active=active,message=msg if journal or cycles or summary or repeats is not None else msg[:256],severity=severity,
             timestamp=instant(ts),event_ms=ts,active_since=instant(start) if start else None,acknowledged=acked,
             event={1:'activated',2:'cleared'}.get(op,'other'),update_type=op,duration_ms=duration))
+        if scoped:result[-1].update(object_path=path,archive_alarm=alarm)
     result.sort(key=lambda item:item['timestamp'],reverse=True)
     window=dict(start=instant(lo),end=instant(now),clock=clock,examined=len(rows),possibly_more=more)
+    if scoped:window.update(unresolved_objects=unresolved,object_filter=object_path)
     if repeats is not None:return alarm_repeats(result,window,number,*repeats)
-    if cycles:return alarm_cycles(result,window,number)
+    if cycles:return alarm_cycles(result,window,number,scoped)
     if not summary:return dict(window,records=result)
     groups={}
     for event in result:
-        key=event['message'],event['severity']
+        key=event['message'],event['severity'],event.get('object_path')
+        if scoped and key[2] is None:continue
         bucket=groups.setdefault(key,dict(message=key[0][:256],label_truncated=len(key[0])>256,severity=key[1],activated=0,cleared=0,other=0,
             latest=event['timestamp'],timed_clears=0,longest_ms=None))
+        if scoped:bucket['object_path']=key[2]
         bucket[event['event']]+=1
         duration=event['duration_ms']
         if duration is not None:
             bucket['timed_clears']+=1
             bucket['longest_ms']=max(duration,bucket['longest_ms'] or 0)
     ranked=sorted(groups.values(),key=lambda g:(-g['activated'],-g['severity'],g['message']))
-    return dict(window,pages=number,matched=len(result),group_count=len(groups),groups=ranked[:50],
-                groups_truncated=len(groups)>50,group_by='full message and severity')
+    return dict(window,pages=number,matched=sum(bool(r.get('object_path')) or not scoped for r in result),
+                group_count=len(groups),groups=ranked[:50],groups_truncated=len(groups)>50,
+                group_by='object path, full message and severity' if scoped else 'full message and severity')
 
 def neighbors(points,time_ms,radius_ms):
     from bisect import bisect_left,bisect_right
