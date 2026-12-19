@@ -1644,14 +1644,16 @@ def native_report_binding_check(expected_revision:str,report:StrictInt,expected:
     return workspace.report_bindings(expected_revision,report,expected)
 
 @server.tool(annotations=READ_ONLY)
-def native_report_rewire_plan(expected_revision:str,report:StrictInt,moves:list[workspace.ColumnMove])->dict:
-    """Preview a permutation of up to 24 compatible numeric archive providers within their existing report sources. Reopen the editor copy and verify the snapshot."""
-    return workspace.rewire_report(expected_revision,report,moves)
+def native_report_rewire_plan(expected_revision:str,report:StrictInt,moves:list[workspace.ColumnMove],
+                              mode:Literal['permutation','direct_provider']='permutation')->dict:
+    """Preview 1..24 numeric archive bindings. Default is a permutation within each source. direct_provider requires the selected input's own ReadValue provider and explicit archive settings."""
+    return workspace.rewire_report(expected_revision,report,moves,mode=mode)
 
 @server.tool()
-def native_report_rewire_apply(expected_revision:str,report:StrictInt,moves:list[workspace.ColumnMove],plan_id:str)->dict:
+def native_report_rewire_apply(expected_revision:str,report:StrictInt,moves:list[workspace.ColumnMove],plan_id:str,
+                               mode:Literal['permutation','direct_provider']='permutation')->dict:
     """Apply verified archive column connections as one offline revision. Does not write archive samples, schedule reports or deploy."""
-    return workspace.rewire_report(expected_revision,report,moves,plan_id)
+    return workspace.rewire_report(expected_revision,report,moves,plan_id,mode=mode)
 
 @server.tool(annotations=READ_ONLY)
 def runtime_archive_compare(tags:list[str],seconds:StrictInt=2)->dict:

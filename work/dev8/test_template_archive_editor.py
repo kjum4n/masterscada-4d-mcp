@@ -36,6 +36,16 @@ async def observe_archive(source,counter,devices,batch,control,raw_signal,origin
                 assert samples['PumpAPressure']['value']>18 and samples['PumpBPressure']['value']>18
                 checked=await call('runtime_archive_check',**batch,seconds=30,min_good=2)
                 print('Archive verification',[(r['index_state'],r.get('unique_good'),r['issues']) for r in checked['checks']],flush=True)
+                if origins is None:
+                    assert checked['passed'] and len(checked['checks'])==1 and checked['checks'][0]['alias']=='Level'
+                    table=await call('runtime_trend_table',**checked['trend_table_arguments'])
+                    count=table['pens']['Level']['records']
+                    assert count==checked['checks'][0]['records'] and count>=2
+                    stopped=work.result()
+                    assert stopped['stopped'] and stopped['imitation'] and not stopped['tag_writes']
+                    assert (await call('runtime_status'))['connection']=='disconnected'
+                    print('PASS rewired report input archive and exact trend, Runtime stopped',count,flush=True)
+                    return
                 assert len(checked['checks'])==4
                 links=[]
                 for group in origins['path_batches']:
@@ -167,7 +177,36 @@ async def run(rev,archive,lab,signals):
         assert {r['signal']:r['provider'] for r in origins['paths']}=={f['target']:f['source'] for f in feeds}
         assert len(origins['providers'])==3
         print('PASS three distinct providers behind four report inputs',flush=True)
-        if '--runtime' in sys.argv:
+        if '--provider' in sys.argv:
+            provider=signals['Level']['id']
+            signal=next(x['signal'] for x in origins['paths'] if x['provider']==provider)
+            use=next(x for x in coverage['consumers'] if x['signal']==signal)
+            move=dict(source=use['source'],column=use['column'],signal=provider,current_signal=signal)
+            select=dict(report=opened['report'],expected_revision=child,moves=[move])
+            await call('native_report_rewire_plan',**select,error='permutation')
+            proposal=await call('native_report_rewire_plan',**select,mode='direct_provider')
+            assert not proposal['saved'] and proposal['changed_count']==1
+            await call('native_report_rewire_apply',**select,plan_id=proposal['plan_id'],error='plan mismatch')
+            result=await call('native_report_rewire_apply',**select,mode='direct_provider',plan_id=proposal['plan_id'])
+            assert result['saved'] and result['changed_count']==1
+            fixed=result['revision']
+            after=await call('native_archive_coverage',expected_revision=fixed,reports=[opened['report']])
+            assert sorted(x['signal'] for x in after['consumers'])==sorted(provider if v==signal else v for v in saved['parameters'])
+            adjusted=[dict(row,signal=provider) if row['signal']==signal else row for row in expected]
+            checks=await call('native_report_processing_check',expected_revision=fixed,report=opened['report'],expected=adjusted)
+            assert checks['passed'],checks
+            assert next(row for row in adjusted if row['signal']==provider)['op']=='flow'
+            print('PASS direct input change persisted, original aggregates, divisor, other columns',flush=True)
+            if '--runtime' in sys.argv:
+                target=next(r for r in after['runtime_batches'][0]['expected'] if r['id']==provider)
+                await observe_archive(lab/'native'/fixed/'Examples',counter,devices,dict(expected=[target]),signals['Level'],signals['Raw'],None)
+            undo=dict(expected_revision=fixed,target_revision=child)
+            token=await call('native_restore_plan',**undo)
+            assert (await call('native_restore_apply',**undo,plan_id=token['plan_id']))['switched']
+            restored=await call('native_report_processing_check',expected_revision=child,report=opened['report'],expected=expected)
+            assert restored['passed']
+            print('PASS original report bindings restored',flush=True)
+        elif '--runtime' in sys.argv:
             await observe_archive(lab/'native'/child/'Examples',counter,devices,batch,signals['Level'],signals['Raw'],origins)
         undo=dict(expected_revision=child,target_revision=base)
         token=await call('native_restore_plan',**undo)

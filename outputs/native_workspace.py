@@ -456,10 +456,11 @@ def report_bindings(rev,report,expected):
     doc=report_set(rev,[report],None)[0]
     return dict(revision=rev,**binding_check(doc,expected))
 
-def predicted_columns(doc,moves):
+def predicted_columns(doc,moves,mode='permutation'):
     from copy import deepcopy
     check(1<=len(moves)<=24,'select 1..24 archive columns')
-    check(Counter((x.source,x.current_signal) for x in moves)==Counter((x.source,x.signal) for x in moves),
+    check(mode in ('permutation','direct_provider'),'invalid column mode')
+    check(mode=='direct_provider' or Counter((x.source,x.current_signal) for x in moves)==Counter((x.source,x.signal) for x in moves),
           'expected permutation within each source')
     old=[ColumnBinding(source=x.source,column=x.column,signal=x.current_signal) for x in moves]
     check(binding_check(doc,old)['passed'],'unexpected column provider')
@@ -471,17 +472,17 @@ def predicted_columns(doc,moves):
         column['link']=x.signal
     return after
 
-def rewire_report(rev,report,moves,plan_id=None):
+def rewire_report(rev,report,moves,plan_id=None,mode='permutation'):
     unique([report])
     check(1<=len(moves)<=24,'select 1..24 archive columns')
     with store.editor_lock():
         head=active(rev)
-        req=dict(report=report,moves=[x.model_dump() for x in moves])
+        req=dict(report=report,moves=[x.model_dump() for x in moves],direct_provider=mode=='direct_provider')
         token=m.signature([store.VERSION,'report-columns',rev,head['files'],req])
         if plan_id is not None:check(plan_id==token,'column plan mismatch')
         with n.scratch(n.directory(rev),head['files']) as job:
             before=bundle(job,[report])[0]['data']
-            expected=predicted_columns(before,moves)
+            expected=predicted_columns(before,moves,mode)
             updated={x.source+'.'+x.column:x.signal for x in moves if x.signal!=x.current_signal}
             audit=references(before,columns=set(updated))
             check(not audit['issue_count'],'report contains unresolved references')
@@ -496,7 +497,8 @@ def rewire_report(rev,report,moves,plan_id=None):
             saved=plan_id is not None and bool(changed)
             if saved:n.publish(job,head['rows'],rev)
             return dict(revision=job if saved else rev,parent_revision=rev,report=report,plan_id=token,changes=req['moves'],
-                        impact=impact,editor_columns=details,changed_count=changed,saved=saved,verified=True)
+                        mode=mode,impact=impact,editor_columns=details,changed_count=changed,saved=saved,verified=True,
+                        scope='Numeric source links only. Confirm units, scale and archived samples independently.')
 
 def filter_ranges(clauses,overrides):
     check(len(clauses)<=8,'at most eight numeric conditions')
