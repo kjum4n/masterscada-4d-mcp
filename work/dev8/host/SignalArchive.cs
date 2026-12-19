@@ -53,9 +53,10 @@ partial class Probe {
                 }
             }
         }
+        bool instanceRead=!equipment.HasValue && requests.All(x=>x.enabled==null);
         ItemInstance Local(long id){
             var it=root.ProjectInstance.ItemById(id,RequestMode.WaitRequest);
-            Guard(it!=null && it.ItemType.TypeName==Attr && (equipment.HasValue?allowed.Contains(id):it.Parent?.ItemType.TypeName==Obj && Under(it,tree)),"expected a local object attribute");
+            Guard(it!=null && it.ItemType.TypeName==Attr && (equipment.HasValue?allowed.Contains(id):(it.Parent?.ItemType.TypeName==Obj || (instanceRead && it.Parent?.ItemType.TypeName==InstanceType)) && Under(it,tree)),"expected a local object attribute");
             return it;
         }
         object Read(ArchiveChoice req){

@@ -348,6 +348,11 @@ def alarms(seconds=0,min_severity=0,by_object=False,object_path=None):
         return result
     return observe(p,'Event',query)
 
+def cache_id_available(meta):
+    # GetArchiveItems uses -1 for an item with no archive. Cache IDs are signed int64.
+    value=meta.get('archiveItemId')
+    return type(value) is int and 0<=value<2**63
+
 def history(tag,seconds=30,limit=100,*,paged=False):
     p=profile()
     require(tag in p['tags'],'select an allowed alias')
@@ -358,7 +363,7 @@ def history(tag,seconds=30,limit=100,*,paged=False):
         if not res.get('items'):raise Fault('archive_unavailable')
         valid(len(res['items'])==1)
         meta=res['items'][0]
-        if meta.get('statusCode')!=0 or not meta.get('archiveItemId'):raise Fault('archive_unavailable')
+        if type(meta.get('statusCode')) is not int or meta['statusCode']!=0 or not cache_id_available(meta):raise Fault('archive_unavailable')
         valid(meta.get('type')==typ)
         end=res['serverTime']
         instant(end)
@@ -642,7 +647,7 @@ def archive_index(p,tags,args):
         code=meta.get('statusCode')
         valid(code is None or type(code)==int)
         row=dict(type=typ,status_code=code,state='unavailable')
-        if code==0 and meta.get('archiveItemId'):
+        if code==0 and cache_id_available(meta):
             if meta.get('type')!=typ:row['state']='type_mismatch'
             else:
                 first,last=meta.get('startTime'),meta.get('endTime')
@@ -683,7 +688,7 @@ def check_points(points,start,end,minimum,max_gap_ms):
     return dict(records=len(points),unique_good=len(good),largest_gap_ms=gap,issues=issues,
                 passed=not issues,latest_good_utc=instant(max(good)) if good else None)
 
-def archive_check(expected,seconds,minimum,max_gap_ms):
+def archive_check(expected,seconds,minimum,max_gap_ms,end_ms=None):
     require(1<=len(expected)<=6 and len({x.id for x in expected})==len(expected),'select 1..6 unique archive inputs')
     require(1<=seconds<=300 and 1<=minimum<=1000 and (max_gap_ms is None or 1<=max_gap_ms<=seconds*1000),
             'invalid archive check bounds')
@@ -692,7 +697,8 @@ def archive_check(expected,seconds,minimum,max_gap_ms):
     require(all((x.id,x.type) in approved for x in expected),'archive ID or type not in profile')
     tags=[approved[(x.id,x.type)] for x in expected]
     def query(args):
-        end,info=archive_index(p,tags,args)
+        now,info=archive_index(p,tags,args)
+        end=archive_end(end_ms,now,seconds)
         start=end-seconds*1000
         results=[]
         for x,tag in zip(expected,tags,strict=True):
@@ -707,8 +713,8 @@ def archive_check(expected,seconds,minimum,max_gap_ms):
                 evidence.update(check_points(points,start,end,minimum,max_gap_ms))
             results.append(evidence)
         passed=all(r['passed'] for r in results)
-        table=dict(pens=[dict(tag=t,mode='exact') for t in tags],seconds=seconds) if passed else None
-        return dict(passed=passed,checks=results,start=instant(start),end=instant(end),trend_table_arguments=table,
+        table=dict(pens=[dict(tag=t,mode='exact') for t in tags],seconds=seconds,end_ms=end) if passed else None
+        return dict(passed=passed,checks=results,start=instant(start),end=instant(end),start_ms=start,end_ms=end,trend_table_arguments=table,
                     min_good=minimum,max_gap_ms=max_gap_ms,scope='Approved signal IDs and types only. No revision identity, interpolation or source freshness inference.')
     return observe(p,None,query)
 

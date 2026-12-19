@@ -6,7 +6,67 @@ sys.path[:0]=[str(root/'work/dev8'),str(root/'outputs')]
 import masterscada_mcp as ms
 import client
 s=ms.store
-async def run(rev,archive):
+async def observe_archive(source,counter,devices,batch,control):
+    if os.getenv('MS4D_TRUSTED_TEST_HOST')!='1':raise RuntimeError('Trusted host opt-in required')
+    from concurrent.futures import ThreadPoolExecutor
+    import runtime_online as api
+    with s.stage_from(source,s.digest(source)) as runtime:
+        folder=ms.design.n.st.build(s,runtime)
+        outputs=[[counter['id'],'ScanNo',counter['type']],[control['id'],'Level',control['type']]]
+        for obj in devices:
+            for field in obj['parameters']:
+                outputs.append([field['id'],obj['name']+field['name'],field['type']])
+        aliases={k:[i,t] for i,k,t in outputs}
+        version=json.loads((folder/'cfg/ProjInfo.json').read_bytes())['VersionEditsInfo']['ProjectVersion']
+        os.environ['MS4D_DIAGNOSTIC_PROFILE']=json.dumps(dict(url=api.URL,project_id=s.DEMO_GUID,
+            version=str(version),tags=aliases))
+        async with client.connect(profile='runtime') as (_,call):
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                work=worker.submit(ms.design.n.demo_bench.run,s,folder,outputs,{'finish':[0,265]}, {},
+                                   judge=lambda rows:dict(samples=len(rows)),diagnostics=True)
+                trace=folder/'bench/trace.jsonl'
+                while not trace.exists() or trace.stat().st_size<40:
+                    if work.done():raise RuntimeError(work.result())
+                    await asyncio.sleep(.1)
+                await asyncio.sleep(12)
+                online=await call('runtime_read',tags=list(aliases)[1:])
+                samples={k:v['samples'][-1] for k,v in online['tags'].items()}
+                print('Runtime values',[(v['value'],v['quality'],bool(v['source_ms'])) for v in samples.values()],flush=True)
+                assert all(v['source_ms'] and v['value'] is not None for v in samples.values())
+                assert samples['PumpAPressure']['value']>18 and samples['PumpBPressure']['value']>18
+                checked=await call('runtime_archive_check',**batch,seconds=30,min_good=2)
+                print('Archive verification',[(r['index_state'],r.get('unique_good'),r['issues']) for r in checked['checks']],flush=True)
+                assert len(checked['checks'])==4
+                if not checked['passed']:
+                    assert checked['trend_table_arguments'] is None
+                    for row in checked['checks']:
+                        if row['passed']:continue
+                        assert row['index_state'] in ('unavailable','no_time_bounds')
+                        raw=await call('runtime_history',tag=row['alias'],seconds=30)
+                        if row['index_state']=='unavailable':assert raw['connection']=='archive_unavailable'
+                        else:assert raw['samples']==[]
+                    print('LIMIT instance archive unavailable, no false trend handoff',flush=True)
+                else:
+                    view=await call('runtime_trend_table',**checked['trend_table_arguments'])
+                    assert all(view['pens'][r['alias']]['records']==r['records'] for r in checked['checks'])
+                    print('PASS four archive inputs',flush=True)
+                baseline=dict(expected=[dict(id=control['id'],type=control['type'])])
+                checked=await call('runtime_archive_check',**baseline,seconds=30,min_good=2,end_ms=checked['end_ms'])
+                assert checked['passed']
+                params=checked['trend_table_arguments']
+                table=await call('runtime_trend_table',**params)
+                assert table['end_ms']==checked['end_ms'] and table['start_ms']==checked['start_ms']
+                assert all(table['pens'][r['alias']]['records']==r['records'] for r in checked['checks'])
+                again=await call('runtime_archive_check',**baseline,seconds=30,min_good=2,end_ms=checked['end_ms'])
+                assert again['checks']==checked['checks']
+                print('PASS direct control signal, fixed trend and archive counts',table['pens']['Level']['records'],flush=True)
+                stopped=work.result()
+                assert stopped['stopped'] and stopped['imitation'] and not stopped['tag_writes']
+                assert (await call('runtime_status'))['connection']=='disconnected'
+                print('PASS stopped without tag writes',flush=True)
+
+async def run(rev,archive,lab,signals):
+    counter=signals['ScanNo']
     from datetime import datetime
     async with client.connect(profile='objects') as (_,call):
         batch=dict(name='MeterUnit',owner='Station',parameters=[
@@ -39,7 +99,24 @@ async def run(rev,archive):
         again=await call('native_template_archive_plan',**query,targets=targets(opened))
         assert not again['changes'] and not again['saved']
         print('PASS six archive settings inherited after reopen, unchanged second plan',flush=True)
-    devices=installed['instances']
+        archived=base
+        feeds=[]
+        for obj in installed['instances']:
+            for field in obj['parameters']:
+                name='ScanNo' if field['type']=='INT' else ('Raw' if obj['name']=='PumpA' else 'Level')
+                feeds.append(dict(source=signals[name]['id'],target=field['id']))
+        link=dict(expected_revision=base,template_id=template_id,feeds=feeds)
+        proposal=await call('native_instance_link_plan',**link)
+        assert proposal['verified'] and not proposal['saved'] and proposal['added']==4
+        saved=await call('native_instance_link_apply',**link,plan_id=proposal['plan_id'])
+        assert saved['saved'] and saved['links']==proposal['links']
+        base=saved['revision']
+        link.update(expected_revision=base)
+        assert (await call('native_instance_link_plan',**link))['added']==0
+        linked=await call('native_object_library',expected_revision=base,template_id=template_id)
+        devices=linked['instances']
+        assert {x['id']:x['sources'] for obj in devices for x in obj['parameters']}=={r['target']:[r['source']] for r in feeds}
+        print('PASS local template inputs, four links after reopen, repeated plan',flush=True)
     measures=[dict(label='Volume',unit='m3',op='flow',method='linear',per='hour',max_gap_seconds=60),
               dict(label='Pressure',unit='bar',op='mean')]
     rows=[]
@@ -70,6 +147,13 @@ async def run(rev,archive):
         audit=await call('native_report_processing_check',expected_revision=child,report=opened['report'],expected=expected)
         assert audit['passed'],audit
         print('PASS original parameter IDs, four bindings, two integrals, two means, no-op',flush=True)
+        coverage=await call('native_archive_coverage',expected_revision=child,reports=[opened['report']])
+        print('Archive consumers',coverage['counts'],flush=True)
+        assert coverage['all_inputs_planned'] and len(coverage['runtime_batches'])==1
+        batch=coverage['runtime_batches'][0]
+        assert sorted(saved['parameters'])==[r['id'] for r in batch['expected']]
+        if '--runtime' in sys.argv:
+            await observe_archive(lab/'native'/child/'Examples',counter,devices,batch,signals['Level'])
         undo=dict(expected_revision=child,target_revision=base)
         token=await call('native_restore_plan',**undo)
         assert (await call('native_restore_apply',**undo,plan_id=token['plan_id']))['switched']
@@ -77,7 +161,12 @@ async def run(rev,archive):
         before=await call('native_object_library',expected_revision=base,template_id=installed['template']['id'])
         assert before['instances']==devices
         print('PASS restored station and parameters',flush=True)
-        undo=dict(expected_revision=base,target_revision=parent)
+        undo=dict(expected_revision=base,target_revision=archived)
+        token=await call('native_restore_plan',**undo)
+        assert (await call('native_restore_apply',**undo,plan_id=token['plan_id']))['switched']
+        old=await call('native_object_library',expected_revision=archived,template_id=template_id)
+        assert old['instances']==installed['instances']
+        undo=dict(expected_revision=archived,target_revision=parent)
         token=await call('native_restore_plan',**undo)
         assert (await call('native_restore_apply',**undo,plan_id=token['plan_id']))['switched']
         original=await call('native_template_archives',expected_revision=parent,template_id=template_id,ids=ids)
@@ -85,6 +174,9 @@ async def run(rev,archive):
         print('PASS restored all archive flags and references',flush=True)
 from test_pen_editor import request
 req=request()
+# Set a short archive interval for the changing simulation signals.
+items=next(x for x in req['steps'] if x['op']=='design_test')['design']['items']
+next(x for x in items if x['kind']=='archive')['fields'].update(min_ms=500,max_ms=2000,on_change=True)
 with s.editor_lock():
     src,base=s.checked('baseline')
     with s.stage_from(src,base['sha256']) as stage:
@@ -110,4 +202,5 @@ with s.editor_lock():
             receipt=json.dumps(dict(revision=rev,files={x:s.sha(stage/'Examples'/x) for x in s.FILES},parent=None,rows=[]))
             for name in (rev+'.json','active.json'):(lab/'native'/name).write_text(receipt)
             archive=next(x['id'] for x in verified['results'][4] if x['kind']=='archive')
-            asyncio.run(run(rev,archive))
+            signals={x['name']:x for x in verified['results'][1]['parameters']}
+            asyncio.run(run(rev,archive,lab,signals))

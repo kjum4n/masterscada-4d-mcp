@@ -422,6 +422,7 @@ def archive_coverage_rows(uses,settings):
         meta=settings.get(i)
         if not i:status='unbound'
         elif not meta:status='unsupported'
+        elif type(meta.get('enabled')) is not bool:status='unknown'
         elif not meta['enabled']:
             status='disabled'
             if i not in missing:missing.append(i)
@@ -429,13 +430,15 @@ def archive_coverage_rows(uses,settings):
         else:status='configured'
         item['status']=status
         counts[status]+=1
-    configured=sorted({item['signal'] for item in uses if item['status']=='configured'})
+    defaults=sorted({u['signal'] for u in uses if u['status']=='enabled_without_template'})
+    configured=sorted({item['signal'] for item in uses if item['status']=='configured'} | set(defaults))
     wanted=[dict(id=i,type=settings[i]['type']) for i in configured
             if settings[i].get('type') in ('BOOL','INT','DINT','REAL','LREAL')]
     batches=[dict(expected=wanted[i:i+6]) for i in range(0,len(wanted),6)]
     return dict(consumers=uses,counts=dict(counts),signals=list(settings.values()),disabled_ids=missing,
                 runtime_batches=batches,unsupported_runtime_ids=sorted(set(configured)-{x['id'] for x in wanted}),
-                all_inputs_planned=bool(uses) and counts['configured']==len(uses) and len(wanted)==len(configured),
+                node_default_ids=defaults,
+                all_inputs_planned=bool(uses) and counts['configured']+counts['enabled_without_template']==len(uses) and len(wanted)==len(configured),
                 scope='Stored reference pins and archive columns only. Some displays need current data only. Verify samples in Runtime.')
 
 def archive_coverage(rev,screens,reports,read_db):
@@ -455,7 +458,7 @@ def archive_coverage(rev,screens,reports,read_db):
                     if q("""select first 1 i.itemid from items i join types t on t.typeid=i.typeid
                         join links ownlink on ownlink.targetid=i.itemid join types linkkind on linkkind.typeid=ownlink.typeid
                         join items obj on obj.itemid=ownlink.sourceid join types o on o.typeid=obj.typeid
-                        where i.itemid=? and t.name='MasterSCADA.Attribute' and linkkind.name='Own' and o.name='MasterSCADA.Object'""",i):
+                        where i.itemid=? and t.name='MasterSCADA.Attribute' and linkkind.name='Own' and o.name in ('MasterSCADA.Object','MasterSCADA.ObjectInstance')""",i):
                         inspectable.append(i)
             settings={}
             if inspectable:

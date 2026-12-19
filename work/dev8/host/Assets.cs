@@ -25,7 +25,8 @@ record AssetPatch(long instance,long parameter,string expected,string value);
 record ExtendType(long id,Tag[] fields,int? length);
 record AssetBatch(ShapeSpec[] shapes,string name,Tag[] parameters,string owner,string[] instances,AssetPatch[] changes,Tag[][] presets,ExtendType[] extensions,Step[] panel,long? existing_owner_id=null);
 record TemplateValue(long parameter,string expected,string value);
-record AssetReq(long template,AssetBatch batch,long[] seeds,int depth,Step[] panel=null,TemplateValue[] defaults=null,long? panel_owner_id=null,ArchiveChoice[] archives=null);
+record InstanceFeed(long source,long target);
+record AssetReq(long template,AssetBatch batch,long[] seeds,int depth,Step[] panel=null,TemplateValue[] defaults=null,long? panel_owner_id=null,ArchiveChoice[] archives=null,InstanceFeed[] feeds=null,bool verify_links=false);
 record Axis(int start,int length);
 record ShapeSpec(string name,string kind,Tag[] fields,string element,Axis[] axes);
 partial class Probe {
@@ -197,6 +198,32 @@ partial class Probe {
         foreach(var apply in commands)apply();
         tx.Commit();
         return new {changed=commands.Count};
+    }
+    static object InstanceFeeds(ItemInstance root,AssetReq req,out bool changed){
+        var tree=root.FindChildByRefNameSimple("ObjectRoot");
+        var template=Templates(Library(root,"ProjectLibrary")).Single(t=>t.Id==req.template);
+        var instances=DirectInstances(template);
+        Guard(instances.Length is >=1 and <=128 && !template.FollowLink(CommonLinks.Reference,LinkDirection.Forward).Any(),
+              "local template required");
+        Guard(req.feeds.Length is >=1 and <=32 && req.feeds.Select(x=>x.target).Distinct().Count()==req.feeds.Length,
+              "select unique local targets");
+        var rows=new List<object>();
+        changed=false;
+        foreach(var feed in req.feeds){
+            var src=root.ProjectInstance.ItemById(feed.source,RequestMode.WaitRequest);
+            var dst=root.ProjectInstance.ItemById(feed.target,RequestMode.WaitRequest);
+            Guard(src!=null && src.ItemType.TypeName==Attr && src.Parent.ItemType.TypeName==Obj && LocalOwner(src.Parent,tree)
+                  && dst!=null && dst.ItemType.TypeName==Attr && instances.Any(x=>x.Id==dst.Parent.Id)
+                  && LocalOwner(dst.Parent.Parent,tree),"expected object to local instance");
+            var field=template.Childs.Single(x=>x.ItemType.TypeName==Attr && x.DisplayName==dst.DisplayName);
+            var type=field.GetService<ValueTypeService>().ValueTypeString;
+            Guard(!Providers(field).Any() && ScalarAsset(type) && dst.GetService<ValueTypeService>().ValueTypeString==type,
+                  "template has a source or type mismatch");
+            var (_,added)=ConnectParameters(root,src,dst,null,null,req.verify_links);
+            changed|=added;
+            rows.Add(new{source=src.Id,target=dst.Id,instance=dst.Parent.Id,field=field.Id,type,added});
+        }
+        return new{rows,changed};
     }
     static object AssetSnapshot(ItemInstance root,long id){
         var tree=root.FindChildByRefNameSimple("ObjectRoot");

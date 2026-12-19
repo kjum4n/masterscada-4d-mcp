@@ -566,9 +566,12 @@ def journal_entry(h):
     if 'design_summary' not in h:return out
     s=h['design_summary']
     check(type(s)==dict and set(s)=={'utc','objects','fields'} and type(s['utc'])==str and len(s['utc'])==20
-          and type(s['objects'])==int and 1<=s['objects']<=48 and type(s['fields'])==dict and s['fields'],'invalid summary')
+          and type(s['objects'])==int and 1<=s['objects']<=256 and type(s['fields'])==dict and s['fields'],'invalid summary')
     try:stamp=datetime.strptime(s['utc'],'%Y-%m-%dT%H:%M:%SZ')
     except ValueError:raise p.ToolError('Invalid summary date') from None
+    if s['objects']>48:
+        check(set(s['fields'])=={'archive'} and type(s['fields']['archive'])==dict and
+              set(s['fields']['archive'])<={'enabled','template'},'oversize summary')
     total=0
     for name,group in s['fields'].items():
         check(name in RULES and type(group)==dict and group,'invalid summary kind')
@@ -646,6 +649,43 @@ def signal_archives(rev,ids=None,targets=None,plan_id=None):
             rows=[dict({k:v for k,v in row.items() if k!='links'},tracked_links=len(row['links'])) for row in result['after']]
             return dict(revision=job if saved else rev,parent_revision=rev,plan_id=token,saved=saved,
                 signals=rows,changes=changes,verified=True,scope='Stored local object attributes. Actual samples require separate Runtime verification.')
+
+class InstanceFeed(p.Strict):
+    source:w.Id
+    target:w.Id
+
+def verify_feeds(request,result):
+    rows=result['rows']
+    check([dict(source=r['source'],target=r['target']) for r in rows]==request,'feed mismatch')
+    check(all(r['type'] in ('INT','BOOL','REAL','DINT') and type(r['added']) is bool and
+              r['field']>0 and r['instance']>0 for r in rows),'unexpected feed')
+    check(result['changed'] is any(r['added'] for r in rows),'feed dirty mismatch')
+    return [dict(r,added=False) for r in rows]
+
+def instance_feeds(rev,template,feeds,plan_id=None):
+    w.unique([template])
+    w.unique([r.target for r in feeds],32)
+    check(not {r.source for r in feeds}.intersection(r.target for r in feeds),'source also used as a target')
+    request=[r.model_dump() for r in feeds]
+    with store.editor_lock():
+        h=w.active(rev)
+        token=m.signature([store.VERSION,'instance feeds',rev,h['files'],template,request])
+        if plan_id is not None:check(token==plan_id,'instance feed plan mismatch')
+        with n.scratch(n.directory(rev),h['files']) as job:
+            def run(verify):
+                assets=dict(template=template,feeds=request,verify_links=verify)
+                return store.invoke(job,'native',dict(job=job,assets=assets))
+            result=run(False)
+            expected=verify_feeds(request,result)
+            if result['changed']:
+                reopened=run(True)
+                verify_feeds(request,reopened)
+                check(reopened['rows']==expected,'instance links differ on reopen')
+            publish=bool(result['changed'] and plan_id is not None)
+            if publish:n.publish(job,h['rows'],rev)
+            return dict(revision=job if publish else rev,parent_revision=rev,plan_id=token,saved=publish,
+                        links=result['rows'],verified=True,added=sum(r['added'] for r in result['rows']),
+                        scope='Direct local ReadValue links only. No check of indirect dependencies inside program code.')
 
 def template_archive_rows(request,rows,info):
     params={x['id']:x for x in info['template']['parameters']}

@@ -502,6 +502,10 @@ partial class Probe
     {
         var src=Parameter(root,step.source);
         var dst=Parameter(root,step.target);
+        return ConnectParameters(root,src,dst,step.source,step.target,verify);
+    }
+    static (object,bool) ConnectParameters(ItemInstance root,ItemInstance src,ItemInstance dst,string[] source,string[] target,bool verify)
+    {
         if(src.Id==dst.Id) throw new Exception("Self-link rejected");
         var type=src.GetService<ValueTypeService>().ValueTypeString;
         if(type is not ("BOOL" or "INT" or "DINT" or "REAL") ||
@@ -529,6 +533,6 @@ partial class Probe
         if(!src.FollowLink(SchemeLinks.ReadValue,LinkDirection.Backward).Any(x=>x.Id==dst.Id))
             throw new Exception("ReadValue reverse index mismatch");
         return (new {created,kind="MasterSCADA.ReadValue",source_id=src.Id,target_id=dst.Id,
-                     step.source,step.target,type},created);
+                     source,target,type},created);
     }
 }

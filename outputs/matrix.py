@@ -98,6 +98,8 @@ def direct_sources(result,anchor,table):
             k+=1
         check(len(owners)==1,'mixed equipment in one matrix row')
     return dict(data,source_mode='object_signals',owner=anchor,sources=lines,
+                archiving_enabled=all(s.get('enabled') is True for s in lines),
+                node_default_ids=[s['id'] for s in lines if s['archiving']=='no_template'],
                 archiving_configured=all(s['archiving']=='configured' for s in lines),
                 scope='Offline report definition only. Archive settings are unchanged. Runtime data availability is not verified.')
 

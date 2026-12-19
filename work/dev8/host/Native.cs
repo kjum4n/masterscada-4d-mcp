@@ -108,6 +108,11 @@ partial class Probe {
         }
         if(r.assets!=null){
             var a=r.assets;
+            if(a.feeds!=null){
+                var linked=InstanceFeeds(project.RootItem,a,out bool linksChanged);
+                if(linksChanged)service.SaveProject();
+                return linked;
+            }
             if(a.archives!=null){
                 var snapshot=SignalArchive(project.RootItem,a.archives,out bool edits,a.template);
                 if(edits)service.SaveProject();

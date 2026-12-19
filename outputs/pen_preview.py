@@ -241,7 +241,7 @@ def trend_inputs(pens,coverage):
         i=row['signal']
         reason=None
         if not i:reason='unbound_or_indirect'
-        elif row['archive']!='configured':reason=row['archive']
+        elif row['archive'] not in ('configured','enabled_without_template'):reason=row['archive']
         elif types.get(i) not in ('BOOL','REAL','LREAL','INT','DINT'):reason='unsupported_type'
         if reason:
             skipped.append(dict(pen=row['pen'],reason=reason))
@@ -279,7 +279,7 @@ def trend_review(data,coverage=None):
         archive='not_checked'
         if coverage is not None:
             archive=next((x['status'] for x in wires if x['signal']==sid),'no_direct_pin')
-            if archive!='configured':findings.append(dict(code='archive_'+archive,pens=[key]))
+            if archive not in ('configured','enabled_without_template'):findings.append(dict(code='archive_'+archive,pens=[key]))
         output.append(dict(pen=key,signal=sid,visible=v.get('visible'),color=v.get('color'),archive=archive))
     for ch,group in [('repeated_source',origins),('same_visible_color',palette)]:
         for pens in group.values():

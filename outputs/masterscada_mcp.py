@@ -1739,7 +1739,7 @@ runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archiv
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
 runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_alarm_journal runtime_trend_table runtime_period_preview runtime_change_preview runtime_matrix_preview""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
-native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_instance_settings_preview native_dependencies native_library native_library_browse
+native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_instance_link_plan native_instance_settings_preview native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_journal_review native_design_catalog native_design_read native_design_schema native_design_journal
 native_report_catalog native_report_read native_report_sources native_report_processing_check native_report_binding_check native_report_reference_check native_report_filter_review native_report_compare native_report_audit
 native_screen_bindings native_popup_routes native_screen_pair_suggest native_screen_pattern_preview native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_pen_theme native_template_archives native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
@@ -1757,7 +1757,7 @@ demo_block_create_plan demo_block_list demo_block_patch_plan demo_block_patch_ap
 native_programs native_read native_edit_plan native_edit_apply native_patch_plan native_layout_plan native_patch_apply
 native_enum_plan native_enum_apply native_library native_library_browse native_algorithm_read native_algorithm_diagnose native_algorithm_plan native_algorithm_apply""".split(),
     'objects':_COMMON_OFFLINE+"""native_object_library native_object_plan native_object_apply
-native_template_defaults_plan native_template_defaults_apply native_template_archives native_template_archive_plan native_template_archive_apply native_instance_settings_preview native_equipment_screen native_equipment_panel_plan native_equipment_panel_apply
+native_instance_link_plan native_instance_link_apply native_template_defaults_plan native_template_defaults_apply native_template_archives native_template_archive_plan native_template_archive_apply native_instance_settings_preview native_equipment_screen native_equipment_panel_plan native_equipment_panel_apply
 native_screen_bindings native_screen_template_check native_screen_pair_suggest native_screen_layout_review
 native_library native_library_browse native_programs native_signal_archives native_archive_coverage""".split(),
     'reports':_COMMON_OFFLINE+"""demo_rollback demo_report_preview demo_report_list demo_report_read demo_report_plan demo_report_apply demo_report_pdf
@@ -1832,9 +1832,9 @@ def runtime_alarm_check(expected:list[online.AlarmExpectation],seconds:StrictInt
     return online.alarm_check(expected,seconds,page_size,pages,end_ms)
 
 @server.tool(annotations=READ_ONLY)
-def runtime_archive_check(expected:list[online.ArchiveInput],seconds:StrictInt=60,min_good:StrictInt=1,max_gap_ms:StrictInt|None=None)->dict:
-    """Check a runtime_batches entry from native_archive_coverage or native_trend_review against 1..6 approved IDs and types. Count good unique samples and enforce an optional gap limit including edges. On success return trend_table_arguments for a separate read of the latest interval."""
-    return online.archive_check(expected,seconds,min_good,max_gap_ms)
+def runtime_archive_check(expected:list[online.ArchiveInput],seconds:StrictInt=60,min_good:StrictInt=1,max_gap_ms:StrictInt|None=None,end_ms:StrictInt|None=None)->dict:
+    """Check a runtime_batches entry from native_archive_coverage or native_trend_review against 1..6 approved IDs and types. Count good unique samples and enforce an optional gap limit including edges. On success return trend_table_arguments for a separate read of the same time window."""
+    return online.archive_check(expected,seconds,min_good,max_gap_ms,end_ms)
 
 @server.tool(annotations=READ_ONLY)
 def runtime_feedback_review(reference:str,feedback:str,seconds:StrictInt=60,timeout_ms:StrictInt=3000,max_gap_ms:StrictInt=6000)->dict:
@@ -2018,6 +2018,16 @@ def native_template_archive_plan(expected_revision:str,template_id:StrictInt,tar
 def native_template_archive_apply(expected_revision:str,template_id:StrictInt,targets:list[design.ArchiveTarget],plan_id:str)->dict:
     """Commit verified template archive settings to a new offline revision. Use the identical plan arguments."""
     return design.template_archives(expected_revision,template_id,targets=targets,plan_id=plan_id)
+
+@server.tool(annotations=READ_ONLY)
+def native_instance_link_plan(expected_revision:str,template_id:StrictInt,feeds:list[design.InstanceFeed])->dict:
+    """Preview 1..32 local ReadValue links from object attributes to direct scalar parameters of equipment instances. Reject replacements."""
+    return design.instance_feeds(expected_revision,template_id,feeds)
+
+@server.tool()
+def native_instance_link_apply(expected_revision:str,template_id:StrictInt,feeds:list[design.InstanceFeed],plan_id:str)->dict:
+    """Save local instance input links on an offline copy after plan and reopen verification. No Runtime actions."""
+    return design.instance_feeds(expected_revision,template_id,feeds,plan_id)
 
 if __name__=="__main__":
     main()
