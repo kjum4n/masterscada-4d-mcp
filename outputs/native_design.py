@@ -971,3 +971,46 @@ def review_screen(rev,screen,ids,batch,read_db,grid=None):
             check([row['id'] for row in rows]==[screen,*ids],'selection mismatch')
             if grid is not None:return dict(revision=rev,**grid_preview(detail(rows),commands,**grid))
             return dict(revision=rev,**layout_review(detail(rows),commands,batch))
+
+def pattern_preview(rows,commands,pairs,dx,dy,copy_size):
+    check(-16384<=dx<=16384 and -16384<=dy<=16384,'invalid template offset')
+    lookup={x['id']:x for x in rows[1:]}
+    changes=[]
+    for pair in pairs:
+        source,target=lookup[pair.template],lookup[pair.candidate]
+        check(source['kind']==target['kind']=='graphic' and source.get('template') and
+              source['template']==target.get('template'),'select the same graphic prototype')
+        geometry=source['values']
+        check(all(type(geometry.get(k)) in (int,float) and isfinite(geometry[k]) for k in ('x','y','width','height'))
+              and min(geometry['width'],geometry['height'])>0,'fixed source geometry required')
+        fields=dict(x=geometry['x']+dx,y=geometry['y']+dy)
+        if copy_size:fields.update(width=geometry['width'],height=geometry['height'])
+        delta={k:v for k,v in fields.items() if target['values'].get(k)!=v}
+        if delta:changes.append(Edit(id=target['id'],kind='graphic',fields=delta))
+    batch=Batch(items=changes) if changes else None
+    review=layout_review(rows,commands,batch)
+    return dict(changed=len(changes),review=review,blocked=not review['clear'],
+        batch=validate(batch) if batch and review['clear'] else None,
+        library_confirmation_required=any(lookup[p.candidate]['scope']=='library' for p in pairs))
+
+def screen_pattern(rev,screen,template_owner,candidate_owner,pairs,dx,dy,copy_size,neighbors,read_db):
+    if __package__:from . import native_inspect as inspect
+    else:import native_inspect as inspect
+    check(1<=len(pairs)<=23,'select 1..23 pairs')
+    ids=[x.template for x in pairs]+[x.candidate for x in pairs]+neighbors
+    w.unique([screen,*ids],48)
+    w.unique([template_owner,candidate_owner])
+    with store.editor_lock():
+        head=w.active(rev)
+        with n.scratch(n.directory(rev),head['files']) as job:
+            with read_db(next(n.directory(job).glob('*.fdb'))) as q:
+                wires=inspect.screen_data(q,screen)
+            routes=inspect.compare_routes(wires,wires,template_owner,candidate_owner,pairs)
+            check(routes['passed'] and not any(x['direction'] in ('broken','ambiguous') for x in wires),
+                  'unverified routes, check native_screen_template_check')
+            commands={x['widget'] for x in wires if x['direction']=='command' and x['widget'] in ids}
+            query=dict(items=[dict(id=i) for i in [screen,*ids]])
+            rows=store.invoke(job,'native',dict(job=job,design=query))
+            check([row['id'] for row in rows]==[screen,*ids],'unexpected widget order')
+            return dict(revision=rev,matched_routes=routes['matched'],
+                        **pattern_preview(detail(rows),commands,pairs,dx,dy,copy_size))

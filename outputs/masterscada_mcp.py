@@ -1736,7 +1736,7 @@ runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_ala
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
 native_report_catalog native_report_read native_report_sources native_report_binding_check native_report_reference_check native_report_compare native_report_audit
-native_screen_bindings native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
+native_screen_bindings native_screen_pair_suggest native_screen_pattern_preview native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
 modbus_map_check modbus_map_compare modbus_table_review modbus_readdress_preview""".split()
 }
 
@@ -1801,6 +1801,19 @@ def native_screen_grid_preview(expected_revision:str,screen:StrictInt,ids:list[S
     """Place widgets row by row in ID list order without resizing. Include stationary neighbors to check conflicts. Up to 47 total direct widgets. Pass a clear batch to native_design_plan for independent verification."""
     grid=dict(count=len(ids),columns=columns,x=x,y=y,gap_x=gap_x,gap_y=gap_y)
     return design.review_screen(expected_revision,screen,ids+(neighbors or []),None,read_db,grid)
+
+@server.tool(annotations=READ_ONLY)
+def native_screen_pair_suggest(expected_revision:str,screen:StrictInt,template_owner:StrictInt,candidate_owner:StrictInt,
+                               target_screen:StrictInt|None=None)->dict:
+    """Suggest pairs on one or two screens by actual owner, relative typed paths, direction and property. No guessing on duplicate matches. Existing wiring cannot prove intended widget roles."""
+    return inspect_native.screen_suggest(expected_revision,screen,template_owner,candidate_owner,target_screen,read_db)
+
+@server.tool(annotations=READ_ONLY)
+def native_screen_pattern_preview(expected_revision:str,screen:StrictInt,template_owner:StrictInt,candidate_owner:StrictInt,
+                                  pairs:list[inspect_native.WidgetPair],dx:StrictInt,dy:StrictInt,copy_size:StrictBool=False,
+                                  neighbors:list[StrictInt]|None=None)->dict:
+    """Place up to 23 explicit paired graphics on one screen at template positions plus dx/dy. Match equipment routes and prototype names. Retain text and wiring. Include stationary neighbors, up to 47 widgets total. Review the batch with native_design_plan."""
+    return design.screen_pattern(expected_revision,screen,template_owner,candidate_owner,pairs,dx,dy,copy_size,neighbors or [],read_db)
 
 if __name__=="__main__":
     main()

@@ -521,3 +521,61 @@ def screen_template(rev,screen,template_owner,candidate_owner,pairs,target_scree
                 target=source if target_screen in (None,screen) else screen_data(q,target_screen)
     return dict(revision=rev,screen=screen,target_screen=target_screen or screen,
                 **compare_routes(source,target,template_owner,candidate_owner,pairs))
+
+def suggest_pairs(source,target,template_owner,candidate_owner):
+    from collections import defaultdict
+    check(template_owner!=candidate_owner,'select different equipment owners')
+    problems=[]
+    def group(rows,owner,side):
+        widgets=defaultdict(list)
+        signatures=defaultdict(list)
+        for row in rows:
+            if row['direction'] in ('command','display'):widgets[row['widget']].append(row)
+        for key,items in sorted(widgets.items()):
+            if not any(r.get('owner')==owner for r in items):continue
+            pins=set()
+            descriptor=[]
+            for item in items:
+                pin=item['direction'],item.get('property')
+                if item.get('owner')!=owner:reason='mixed_ownership'
+                elif not pin[1] or not item.get('signal_path'):reason='incomplete_path'
+                elif pin in pins:reason='repeated_pin'
+                else:
+                    descriptor.append((*pin,tuple((p['type'],p['name']) for p in item['signal_path'])))
+                    pins.add(pin)
+                    continue
+                problems.append(dict(code=reason,side=side,widget=key))
+                break
+            else:signatures[tuple(sorted(descriptor))].append(key)
+        return signatures
+    left=group(source,template_owner,'template')
+    right=group(target,candidate_owner,'candidate')
+    pairs=[]
+    for key in sorted(set(left)|set(right)):
+        a,b=left.get(key,[]),right.get(key,[])
+        if len(a)==len(b)==1:
+            pairs.append(dict(template=a[0],candidate=b[0]))
+        else:
+            reason='duplicate_signature' if max(len(a),len(b))>1 else 'unmatched'
+            problems.append(dict(code=reason,template=a[:32],candidate=b[:32],counts=[len(a),len(b)]))
+    invalid=sum(x['direction'] in ('broken','ambiguous') for x in source)
+    if source is not target:invalid+=sum(x['direction'] in ('broken','ambiguous') for x in target)
+    if invalid:problems.append(dict(code='unresolved_screen_connections',count=invalid))
+    if not pairs:problems.append(dict(code='no_pairs'))
+    if len(pairs)>32:problems.append(dict(code='selection_too_large'))
+    return dict(pairs=pairs[:32],matched=len(pairs),complete=not problems,
+                issues=problems[:48],issue_count=len(problems),truncated=len(problems)>48 or len(pairs)>32,
+                scope='Suggestions by current direct routes. Independently check widget roles. Crossed wiring can also produce a unique match.')
+
+def screen_suggest(rev,screen,template_owner,candidate_owner,target_screen,read_db):
+    w.unique([template_owner,candidate_owner])
+    w.unique([screen])
+    if target_screen is not None:w.unique([target_screen])
+    with store.editor_lock():
+        h=w.active(rev)
+        with n.scratch(n.directory(rev),h['files']) as job:
+            with read_db(next(n.directory(job).glob('*.fdb'))) as q:
+                source=screen_data(q,screen)
+                target=source if target_screen in (None,screen) else screen_data(q,target_screen)
+    return dict(revision=rev,screen=screen,target_screen=target_screen or screen,
+                **suggest_pairs(source,target,template_owner,candidate_owner))

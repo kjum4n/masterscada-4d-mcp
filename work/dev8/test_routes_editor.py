@@ -12,6 +12,15 @@ async def run(rev,screen):
         print(data['counts'],len(data['issues']),flush=True)
         assert data['counts']==dict(display=16,command=10)
         by_name={r['name']:r for r in data['items']}
+        args=dict(expected_revision=rev,screen=screen,template_owner=by_name['Сигнал_1_0']['owner'],
+                  candidate_owner=by_name['Сигнал_2_0']['owner'])
+        matched=await call('native_screen_pair_suggest',**args)
+        assert matched['complete'] and matched['matched']==8,matched
+        names=['Сигнал_1_0','Сигнал_1_1','Сигнал_1_2','Режим_1','СостояниеРМУ_1','РМУ_1','Пуск_1','Стоп_1']
+        assert {(x['template'],x['candidate']) for x in matched['pairs']}=={
+            (by_name[k]['widget'],by_name[k.replace('_1','_2',1)]['widget']) for k in names}
+        assert (await call('native_screen_template_check',**args,pairs=matched['pairs']))['passed']
+        print('PASS eight inferred pairs match independent widget roles',flush=True)
         start=by_name['Пуск_1']['widget']
         stop=by_name['Стоп_1']['widget']
         expected=dict(expected_revision=rev,screen=screen,ids=[start,stop])
