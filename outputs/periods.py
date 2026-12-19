@@ -193,9 +193,12 @@ def archive_read(path,reader):
 def items(key,offset,limit):
     check(0<=offset<=100000 and 1<=limit<=100,'invalid pagination')
     def read(db):
-        rows=db.execute('select id,itemid,substr(name,1,180),first_time,last_time from items order by id limit ? offset ?',(limit+1,offset)).fetchall()
+        has_path=any(c[1].lower()=='path' for c in db.execute('pragma table_info(items)'))
+        field="case when length(path)<=180 then path end" if has_path else "null"
+        rows=db.execute('select id,itemid,substr(name,1,180),first_time,last_time,'+field+
+                        ' from items order by id limit ? offset ?',(limit+1,offset)).fetchall()
         def utc(x):return stamp(x,timezone.utc) if x else None
-        return dict(items=[dict(archive_id=i,parameter=p,name=name,first=utc(first),last=utc(last)) for i,p,name,first,last in rows[:limit]],more=len(rows)>limit)
+        return dict(items=[dict(archive_id=i,parameter=p,name=name,first=utc(first),last=utc(last),field_path=path) for i,p,name,first,last,path in rows[:limit]],more=len(rows)>limit)
     return archive_read(archive_file(key),read)
 
 def summary(rows,gaps=0):

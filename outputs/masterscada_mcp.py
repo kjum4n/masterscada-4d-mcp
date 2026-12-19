@@ -1253,7 +1253,7 @@ def native_period_read(expected_revision:str,batch:periods.Batch)->dict:
 
 @server.tool(annotations=READ_ONLY)
 def archive_items(archive:str,offset:StrictInt=0,limit:StrictInt=50)->dict:
-    """List items in a trusted closed local SQLite schema 6 copy under lab/archives/<archive>.db. The key excludes .db. Never use a live file."""
+    """List items in a trusted closed local SQLite schema 6 copy under lab/archives/<archive>.db. The key excludes .db. For instance fields use parameter (instance ID) and field_path together. Never use a live file."""
     return periods.items(archive,offset,limit)
 
 @server.tool(annotations=READ_ONLY)
@@ -1553,7 +1553,7 @@ def runtime_observation_review(rows:list[online.Observation],stale_ms:StrictInt=
 
 @server.tool(annotations=READ_ONLY)
 def runtime_archive_catalog(tags:list[str])->dict:
-    """Check archival availability and reported time bounds for 1..16 approved aliases without loading samples. Missing archive does not imply a broken link."""
+    """Check archival availability, configured instance paths and reported time bounds for 1..16 approved aliases without loading samples. Missing archive does not imply a broken link."""
     return online.archive_catalog(tags)
 
 @server.tool(annotations=READ_ONLY)

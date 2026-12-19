@@ -17,12 +17,13 @@ async def observe_archive(source,counter,devices,batch,control,raw_signal,origin
             for field in obj['parameters']:
                 outputs.append([field['id'],obj['name']+field['name'],field['type']])
         aliases={k:[i,t] for i,k,t in outputs}
+        locations={o['name']+f['name']:[o['id'],f['name']] for o in devices for f in o['parameters']}
         version=json.loads((folder/'cfg/ProjInfo.json').read_bytes())['VersionEditsInfo']['ProjectVersion']
         os.environ['MS4D_DIAGNOSTIC_PROFILE']=json.dumps(dict(url=api.URL,project_id=s.DEMO_GUID,
-            version=str(version),tags=aliases))
+            version=str(version),tags=aliases,instance_archives=locations))
         async with client.connect(profile='runtime') as (_,call):
             with ThreadPoolExecutor(max_workers=1) as worker:
-                work=worker.submit(ms.design.n.demo_bench.run,s,folder,outputs,{'finish':[0,265]}, {},
+                work=worker.submit(ms.design.n.demo_bench.run,s,folder,outputs,{'finish':[0,300]}, {},
                                    judge=lambda rows:dict(samples=len(rows)),diagnostics=True)
                 trace=folder/'bench/trace.jsonl'
                 while not trace.exists() or trace.stat().st_size<40:
@@ -57,19 +58,20 @@ async def observe_archive(source,counter,devices,batch,control,raw_signal,origin
                 level=next(r for r in links if r['provider_alias']=='Level')
                 assert level['signal_alias']=='PumpBFlowRate' and level['provider_passed']
                 print('PASS linked archive diagnostics',[(r['signal_alias'],r['confirmed']) for r in links],flush=True)
-                if not checked['passed']:
-                    assert checked['trend_table_arguments'] is None
-                    for row in checked['checks']:
-                        if row['passed']:continue
-                        assert row['index_state'] in ('unavailable','no_time_bounds')
-                        raw=await call('runtime_history',tag=row['alias'],seconds=30)
-                        if row['index_state']=='unavailable':assert raw['connection']=='archive_unavailable'
-                        else:assert raw['samples']==[]
-                    print('LIMIT instance archive unavailable, no false trend handoff',flush=True)
-                else:
-                    view=await call('runtime_trend_table',**checked['trend_table_arguments'])
-                    assert all(view['pens'][r['alias']]['records']==r['records'] for r in checked['checks'])
-                    print('PASS four archive inputs',flush=True)
+                assert checked['passed'] and level['confirmed']=='both'
+                view=await call('runtime_trend_table',**checked['trend_table_arguments'])
+                assert all(view['pens'][r['alias']]['records']==r['records'] for r in checked['checks'])
+                index=await call('runtime_archive_catalog',tags=list(locations))
+                histories={}
+                for alias,pair in locations.items():
+                    item=index['tags'][alias]
+                    assert item['state']=='indexed' and [item['instance_id'],item['field_path']]==pair
+                    samples=(await call('runtime_history',tag=alias,seconds=30))['samples']
+                    histories[alias]=[v['value'] for v in samples if v['quality']=='good']
+                    assert len(set(histories[alias]))>=3
+                assert max(histories['PumpAFlowRate'])>max(histories['PumpBFlowRate'])
+                print('PASS independent instance archives and four matching trend counts',
+                      [r['records'] for r in checked['checks']],flush=True)
                 baseline=dict(expected=[dict(id=control['id'],type=control['type'])])
                 checked=await call('runtime_archive_check',**baseline,seconds=30,min_good=2,end_ms=checked['end_ms'])
                 assert checked['passed']
@@ -83,7 +85,16 @@ async def observe_archive(source,counter,devices,batch,control,raw_signal,origin
                 stopped=work.result()
                 assert stopped['stopped'] and stopped['imitation'] and not stopped['tag_writes']
                 assert (await call('runtime_status'))['connection']=='disconnected'
-                print('PASS stopped without tag writes',flush=True)
+                def verify_stored(db):
+                    for alias,(owner,path) in locations.items():
+                        rows=db.execute("""select d.value from items i join data_raw d on i.id=d.archive_itemid
+                            where i.itemid=? and i.path=? and d.status_code=0 and d.layer=0
+                            order by d.source_time limit 500""",(owner,path)).fetchall()
+                        data=[row[0] for row in rows]
+                        assert data[:len(histories[alias])]==histories[alias]
+                    return dict(verified=True)
+                assert ms.design.p.archive_read(s.local(folder/'bench'/'data.db'),verify_stored)['verified']
+                print('PASS closed database matches all four live history prefixes, stopped without tag writes',flush=True)
 
 async def run(rev,archive,lab,signals):
     counter=signals['ScanNo']

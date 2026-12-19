@@ -19,13 +19,29 @@ lock=Lock()
 def require(ok,why):
     if not ok:raise ToolError('Runtime: '+why)
 
+def instance_locations(tags,locations):
+    require(type(locations)==dict and set(locations)<=set(tags),'unapproved instance alias')
+    seen=set()
+    for pair in locations.values():
+        require(type(pair)==list and len(pair)==2 and type(pair[0]) is int and 0<pair[0]<2**63
+                and type(pair[1]) is str and re.fullmatch(r'[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё_0-9]{0,63}',pair[1]),
+                'expected instance ID and a simple archive field')
+        key=(pair[0],pair[1].casefold())
+        require(key not in seen,'duplicate instance archive field')
+        seen.add(key)
+
+def archive_address(p,tag):
+    item,typ=p['tags'][tag]
+    instance,path=p.get('instance_archives',{}).get(tag,(item,''))
+    return dict(taskId=0,itemId=instance,path=path,type=typ)
+
 def profile():
     raw=os.getenv('MS4D_DIAGNOSTIC_PROFILE','')
     require(os.getenv('MS4D_TRUSTED_TEST_HOST')=='1' and 0<len(raw)<=8192,'diagnostics disabled')
     try:
         p=json.loads(raw,object_pairs_hook=store.unique_fields,parse_constant=store.reject_constant)
         assert_keys={'url','project_id','version','tags'}
-        require(type(p)==dict and assert_keys<=set(p)<=assert_keys|{'confirmations','event_archive'} and p['url']==URL and p['project_id']==store.DEMO_GUID,'unapproved fixture')
+        require(type(p)==dict and assert_keys<=set(p)<=assert_keys|{'confirmations','event_archive','instance_archives'} and p['url']==URL and p['project_id']==store.DEMO_GUID,'unapproved fixture')
         require(type(p['version'])==str and re.fullmatch('[0-9]{1,12}',p['version']),'version required')
         if 'event_archive' in p:
             require(type(p['event_archive'])==int and 0<p['event_archive']<2**63,'invalid event archive')
@@ -37,6 +53,7 @@ def profile():
                 and type(pair[0])==int and 0<pair[0]<2**63 and pair[0] not in ids and type(pair[1])==str
                 and pair[1] in TYPES,'invalid tag allowlist')
             ids.add(pair[0])
+        instance_locations(tags,p.get('instance_archives',{}))
         confirmations=p.get('confirmations',{})
         require(type(confirmations)==dict and all(t in tags and type(k)==str and k in tags and k!=t
             and tags[k][1] in ('INT','DINT') and k not in confirmations for t,k in confirmations.items()),
@@ -359,7 +376,7 @@ def history(tag,seconds=30,limit=100,*,paged=False):
     require(1<=seconds<=300 and 1<=limit<=500,'invalid seconds or limit')
     def query(args):
         item,typ=p['tags'][tag]
-        res=post('GetArchiveItems',**args,items=[dict(taskId=0,itemId=item,path='',type=typ)])
+        res=post('GetArchiveItems',**args,items=[archive_address(p,tag)])
         if not res.get('items'):raise Fault('archive_unavailable')
         valid(len(res['items'])==1)
         meta=res['items'][0]
@@ -698,7 +715,7 @@ def archive_index(p,tags,args):
     anchor=None
     for tag in tags:
         item,typ=p['tags'][tag]
-        res=post('GetArchiveItems',**args,items=[dict(taskId=0,itemId=item,path='',type=typ)])
+        res=post('GetArchiveItems',**args,items=[archive_address(p,tag)])
         now=res['serverTime']
         instant(now)
         anchor=now if anchor is None else anchor
@@ -708,6 +725,8 @@ def archive_index(p,tags,args):
         code=meta.get('statusCode')
         valid(code is None or type(code)==int)
         row=dict(type=typ,status_code=code,state='unavailable')
+        if tag in p.get('instance_archives',{}):
+            row.update(instance_id=p['instance_archives'][tag][0],field_path=p['instance_archives'][tag][1])
         if code==0 and cache_id_available(meta):
             if meta.get('type')!=typ:row['state']='type_mismatch'
             else:
