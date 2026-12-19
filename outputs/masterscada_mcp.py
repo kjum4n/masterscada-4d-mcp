@@ -1742,23 +1742,73 @@ native_screen_bindings native_popup_routes native_screen_pair_suggest native_scr
 native_address_preview address_map_review native_modbus_map modbus_map_check modbus_map_compare modbus_table_review modbus_readdress_preview""".split()
 }
 
+_COMMON_OFFLINE="""demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
+native_history native_restore_plan native_restore_apply native_project_scan native_signal_impact native_dependencies""".split()
+
+# Explicit lists prevent a newly registered tool from appearing in an editing profile by accident.
+EDITOR_TOOLS={
+    'logic':_COMMON_OFFLINE+"""demo_rollback demo_st_catalog demo_st_plan demo_st_apply demo_st_inspect demo_st_verify
+demo_diagram_catalog demo_diagram_preview demo_fbd_plan demo_lad_plan demo_diagram_apply demo_diagram_inspect demo_diagram_verify
+demo_block_create_plan demo_block_list demo_block_patch_plan demo_block_patch_apply
+native_programs native_read native_edit_plan native_edit_apply native_patch_plan native_layout_plan native_patch_apply
+native_enum_plan native_enum_apply native_library native_library_browse native_algorithm_read native_algorithm_diagnose native_algorithm_plan native_algorithm_apply""".split(),
+    'objects':_COMMON_OFFLINE+"""native_object_library native_object_plan native_object_apply
+native_template_defaults_plan native_template_defaults_apply native_instance_settings_preview native_equipment_screen
+native_screen_bindings native_screen_template_check native_screen_pair_suggest native_screen_layout_review
+native_library native_library_browse native_programs native_signal_archives native_archive_coverage""".split(),
+    'reports':_COMMON_OFFLINE+"""demo_rollback demo_report_preview demo_report_list demo_report_read demo_report_plan demo_report_apply demo_report_pdf
+native_report_read native_report_template native_report_edit_plan native_report_edit_apply native_report_catalog native_report_sources
+native_period_plan native_period_apply native_period_read archive_items archive_period archive_export
+native_matrix_plan native_matrix_apply native_matrix_read archive_matrix archive_matrix_export
+native_report_compare native_report_batch_plan native_report_batch_apply native_report_audit native_report_replace_preview
+native_report_reference_check native_report_template_preview native_report_binding_check native_report_rewire_plan native_report_rewire_apply
+native_report_filter_review native_report_processing_check native_report_flow_plan native_report_flow_apply
+native_signal_archives native_archive_coverage""".split(),
+    'design':_COMMON_OFFLINE+"""native_design_catalog native_design_read native_design_schema native_design_journal native_design_layout native_design_compare
+native_design_plan native_design_apply native_trend_pens native_trend_swap native_pen_preview native_pen_resize_plan native_pen_resize_apply
+native_pen_style_preview native_pen_theme native_trend_review native_address_preview address_map_review
+native_screen_bindings native_popup_routes native_display_swap_plan native_display_swap_apply native_screen_template_check
+native_screen_layout_review native_screen_grid_preview native_screen_pair_suggest native_screen_pattern_preview
+native_signal_archives native_signal_archive_plan native_signal_archive_apply native_archive_coverage native_alarm_bindings
+native_alarm_create_plan native_alarm_create_apply native_analog_scales native_analog_scale_plan native_analog_scale_apply native_analog_template_preview
+native_modbus_map modbus_map_check modbus_map_compare modbus_readdress_preview modbus_table_review""".split()
+}
+
 def limited_server(profile):
-    selected=LIMITED_TOOLS[profile]
+    import asyncio
+    selected=LIMITED_TOOLS[profile] if profile in LIMITED_TOOLS else EDITOR_TOOLS[profile]
+    available={tool.name:tool for tool in asyncio.run(server.list_tools())}
     service=MCPServer('masterscada_'+profile,version=store.VERSION)
     for name in selected:
-        service.add_tool(globals()[name],annotations=READ_ONLY)
+        annotations=available[name].annotations
+        if profile in LIMITED_TOOLS and not (annotations and annotations.read_only_hint):
+            raise RuntimeError('unsafe read-only profile entry')
+        service.add_tool(globals()[name],annotations=annotations)
     return service
 
 def main():
-    import argparse
+    import argparse,asyncio
     parser=argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument('--profile',choices=('full',*LIMITED_TOOLS),default='full')
+    parser.add_argument('--profile',choices=('full',*LIMITED_TOOLS,*EDITOR_TOOLS),default='full')
+    info=parser.add_mutually_exclusive_group()
+    info.add_argument('--list-tools',action='store_true',help='Print the selected catalog as JSON and exit without starting services')
+    info.add_argument('--tool-help',metavar='NAME',help='Print one active tool schema as JSON and exit')
     options=parser.parse_args()
-    if options.profile=='full':
-        report_clock.serve(server)
-    else:
-        # No report scheduler or revision-changing tools in either reduced stdio service.
-        limited_server(options.profile).run()
+    service=server if options.profile=='full' else limited_server(options.profile)
+    if options.list_tools or options.tool_help is not None:
+        catalog=asyncio.run(service.list_tools())
+        if options.list_tools:
+            items=[dict(name=t.name,read_only=bool(t.annotations and t.annotations.read_only_hint),
+                        required=t.input_schema.get('required',[]),description=t.description) for t in catalog]
+            result=dict(profile=options.profile,version=store.VERSION,total=len(items),tools=items)
+        else:
+            tool=next((t for t in catalog if t.name==options.tool_help),None)
+            if tool is None:parser.error('unknown tool in this profile')
+            result=tool.model_dump(mode='json',by_alias=True,exclude_none=True)
+        print(json.dumps(result,ensure_ascii=True))
+        return
+    if options.profile=='full':report_clock.serve(service)
+    else:service.run()
 
 @server.tool(annotations=READ_ONLY)
 def runtime_alarm_cycles(seconds:StrictInt=60,min_severity:StrictInt=0,page_size:StrictInt=100,pages:StrictInt=4)->dict:
