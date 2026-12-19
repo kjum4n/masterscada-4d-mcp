@@ -82,9 +82,19 @@ partial class Probe{
                 arc.DisplayName="Samples";
                 svc.ArchiveTemplateType=arc;
                 sensor.SetProperty("MasterSCADA.Var.Historizing",true);
+                if(request.seed_archive){
+                    var raw=Signal(root,new[]{"ProcessBench","Raw"});
+                    raw.GetService<InSAT.Framework.Core.Services.Item.ScaleType.ScaleTypeService>().ArchiveTemplateType=arc;
+                    raw.SetProperty("MasterSCADA.Var.Historizing",true);
+                }
                 tx.Commit();
             }
             Guard(svc.ArchiveTemplateType?.Id==arc.Id && Convert.ToBoolean(sensor.GetPropertyValue("MasterSCADA.Var.Historizing")),"archive connection");
+            if(request.seed_archive){
+                var raw=Signal(root,new[]{"ProcessBench","Raw"});
+                Guard(raw.GetService<InSAT.Framework.Core.Services.Item.ScaleType.ScaleTypeService>().ArchiveTemplateType?.Id==arc.Id &&
+                    Convert.ToBoolean(raw.GetPropertyValue("MasterSCADA.Var.Historizing")),"second archive connection");
+            }
             Add("archive",arc);
         }
         using(var tx=verify?null:root.ProjectInstance.ActionManager.CreateTransaction("Bench alarm")){

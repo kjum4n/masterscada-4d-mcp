@@ -24,7 +24,7 @@ using MasterSCADA.Scheme.Types;
 
 using System.Text.RegularExpressions;
 record DesignNode(long id,string kind,Dictionary<string,JsonElement> fields);
-record DesignRequest(DesignNode[] items,bool allow_library=false,bool allow_shared=false,bool allow_driver=false,bool allow_rebind=false,long trend_id=0,bool seed_pens=false,bool seed_analog=false,bool seed_alarm=false);
+record DesignRequest(DesignNode[] items,bool allow_library=false,bool allow_shared=false,bool allow_driver=false,bool allow_rebind=false,long trend_id=0,bool seed_pens=false,bool seed_analog=false,bool seed_alarm=false,bool seed_archive=false);
 partial class Probe {
     const string AlarmUse="MasterSCADA.AlarmUsage", HistoryType="MasterSCADA.ArchiveTemplate",
         Channel="MasterSCADA.System.Channel",JournalUse="MasterSCADA.View.JournalUsage";

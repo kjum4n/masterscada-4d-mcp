@@ -1544,5 +1544,25 @@ def runtime_observation_review(rows:list[online.Observation],stale_ms:StrictInt=
     """Analyze up to 512 supplied observations of one synthetic signal without network access. Times are Unix ms. Do not substitute receipt time for unavailable source time. Disconnect starts a new evidence window."""
     return online.replay(rows,stale_ms)
 
+@server.tool(annotations=READ_ONLY)
+def runtime_archive_catalog(tags:list[str])->dict:
+    """Check archival availability and reported time bounds for 1..16 approved aliases without loading samples. Missing archive does not imply a broken link."""
+    return online.archive_catalog(tags)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_trend_set(tags:list[str],seconds:StrictInt=60,bins:StrictInt=12)->dict:
+    """Read up to six archive series against one fixed time axis. No resampling across gaps or carry-forward."""
+    return online.trend_set(tags,seconds,bins)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_metrics()->dict:
+    """Show local Runtime API counts, latency and GetState transport changes in this MCP process. No new requests, project data or session identifiers."""
+    return online.metrics()
+
+@server.tool(annotations=READ_ONLY)
+def runtime_alarm_history(seconds:StrictInt=60,limit:StrictInt=100,min_severity:StrictInt=0)->dict:
+    """Read one bounded page of archived events on the pinned imitation Runtime. Severity filtering applies after reading the page. No alarm acknowledgment."""
+    return online.alarm_history(seconds,limit,min_severity)
+
 if __name__=="__main__":
     report_clock.serve(server)

@@ -27,7 +27,7 @@ def main():
     unit['variables'].append(dict(name='Confirm',direction='output',type='INT',initial='0'))
     unit['body']+='\nHeld := TRUE;\nPaused := TRUE;\nIF ScanNo < 23 THEN Confirm := ScanNo; END_IF;'
     unit['body']+='\nInterlock := (ScanNo MOD 100 >= 25) AND (ScanNo MOD 100 < 75);'
-    steps['design_test']['design']['seed_alarm']=True
+    steps['design_test']['design'].update(seed_alarm=True,seed_archive=True)
     with store.editor_lock():
         src,base=store.checked('baseline')
         with store.stage_from(src,base['sha256']) as stage:
@@ -52,7 +52,7 @@ async def exercise(folder,outputs):
                     if work.done():raise RuntimeError(work.result())
                     time.sleep(.1)
                 return work
-            work=start(folder,210,lambda rows:d.judge_trace(rows,scale))
+            work=start(folder,265,lambda rows:d.judge_trace(rows,scale))
             first=await verify_source(call)
             await check(work,call)
             assert await call('runtime_watch',tags=['Held'])==dict(connection='disconnected')
@@ -62,6 +62,11 @@ async def exercise(folder,outputs):
                 second=start(replay,65,lambda rows:dict(scans=len(rows)))
                 restored=await verify_source(call)
                 assert restored>first
+                stats=await call('runtime_metrics')
+                assert stats['transport']['recoveries']>=1 and stats['transport']['outages']>=1
+                assert stats['methods']['HistoryReadRaw']['calls']>=2 and 'Level' not in str(stats)
+                assert (await call('runtime_metrics'))==stats
+                print('PASS recovery counters',stats['transport'],flush=True)
                 print('Restored after restart, independent confirmation',first,restored,flush=True)
                 assert second.result()['stopped']
                 assert (await call('runtime_status'))['connection']=='disconnected'
@@ -135,6 +140,30 @@ async def check(work,call):
         assert summary['quality']['good']>=total and summary['stats']['maximum']>=max(x['value'] for x in points)
         assert sum(b['records'] for b in summary['buckets'])==summary['records']
         print('Trend buckets',len(summary['buckets']),'quality',summary['quality'],flush=True)
+        chosen=['Level','Raw','Frozen']
+        meta=await call('runtime_archive_catalog',tags=chosen)
+        print('Archive states',{k:x['state'] for k,x in meta['tags'].items()},flush=True)
+        assert meta['tags']['Raw']['state']==meta['tags']['Level']['state']=='indexed'
+        assert meta['tags']['Frozen']['state'] in ('no_time_bounds','unavailable')
+        series=await call('runtime_trend_set',tags=chosen,seconds=20,bins=6)
+        assert len(series['axis'])==6 and series['tags']['Frozen']['buckets']==[]
+        def extrema(alias):
+            values=series['tags'][alias]
+            assert values['records']>=3 and len(values['buckets'])==6
+            assert values['records']==sum(b['samples'] for b in values['buckets'])
+            return max(b['maximum'] for b in values['buckets'] if b['good'])
+        assert 600<extrema('Level')<1200 and 5000<extrema('Raw')<10000
+        print('PASS two aligned trends and a signal without history',flush=True)
+        journal=await call('runtime_alarm_history',seconds=60,limit=50)
+        assert journal['connection']=='connected' and journal['records'],journal
+        for label in ('Bench threshold','Bench interlock'):
+            events=[r for r in journal['records'] if r['message']==label]
+            clear=next(x for x in events if x['event']=='cleared')
+            assert 4000<=clear['duration_ms']<=6000
+            assert any(x['event']=='activated' and x['timestamp']==clear['active_since'] for x in events)
+        selected=await call('runtime_alarm_history',seconds=60,limit=50,min_severity=6)
+        assert selected['records'] and all(x['message']=='Bench interlock' for x in selected['records'])
+        print('Archived activations and clears',len(journal['records']),'filter verified',flush=True)
         stale=(await call('runtime_history_page',**args))['next_cursor']
         print('Shutdown',work.result(),flush=True)
         assert (await call('runtime_status'))['connection']=='disconnected'

@@ -13,7 +13,7 @@ else:import demo_store as store
 
 URL='http://127.0.0.1:8045'
 TYPES={'INT','DINT','REAL','LREAL','BOOL'}
-METHODS=frozenset('GetState|Login|Logout|CreateDataSubscription|DeleteDataSubscription|CreateMonitoredDataItems|PublishData|HistoryReadRaw|CreateEventSubscription|DeleteEventSubscription|CreateMonitoredEvents|PublishEvents|GetArchiveItems|RefreshEvents'.split('|'))
+METHODS=frozenset('GetState|Login|Logout|CreateDataSubscription|DeleteDataSubscription|CreateMonitoredDataItems|PublishData|HistoryReadRaw|CreateEventSubscription|DeleteEventSubscription|CreateMonitoredEvents|PublishEvents|GetArchiveItems|GetArchivedEvents|RefreshEvents'.split('|'))
 lock=Lock()
 
 def require(ok,why):
@@ -63,8 +63,46 @@ def decode(method,raw):
         return obj
     return convert(json.loads(raw,object_pairs_hook=Pairs,parse_constant=store.reject_constant),True)
 
+_metrics_lock=Lock()
+_counters={}
+_health={'state':'unobserved','outages':0,'recoveries':0,'last_change_utc':None}
+
+def metrics():
+    """Process-local summaries only, without requests, tag values, aliases or session identifiers."""
+    with _metrics_lock:
+        methods={m:dict(n,mean_ms=round(n['total_ms']/n['calls'],2)) for m,n in _counters.items()}
+        return dict(transport=dict(_health),methods=methods,scope='Current MCP process. Transport state from GetState only.')
+
+def record(method,status,elapsed):
+    with _metrics_lock:
+        entry=_counters.setdefault(method,dict(calls=0,errors=0,total_ms=0,max_ms=0))
+        entry['calls']+=1
+        entry['errors']+=int(status!='ok')
+        entry.update(last_status=status,last_ms=elapsed,total_ms=round(entry['total_ms']+elapsed,2),
+                     max_ms=max(elapsed,entry['max_ms']))
+        if method=='GetState':
+            seen=_health['state']
+            state='responding' if status=='ok' else ('disconnected' if status=='disconnected' else 'error')
+            if state!=seen:
+                _health['outages']+=int(state=='disconnected')
+                _health['recoveries']+=int(state=='responding' and seen=='disconnected')
+                _health.update(state=state,last_change_utc=datetime.now(timezone.utc).isoformat(timespec='seconds'))
+
 def post(method,**args):
     if method not in METHODS:raise Fault('method_refused')
+    start=monotonic()
+    status='invalid_response'
+    try:
+        result=_post(method,**args)
+        status='ok'
+        return result
+    except Fault as e:
+        status=str(e)
+        raise
+    finally:
+        record(method,status,round((monotonic()-start)*1000,2))
+
+def _post(method,**args):
     conn=HTTPConnection('127.0.0.1',8045,timeout=2.5)
     try:
         conn.request('POST','/Methods/'+method,json.dumps(args,allow_nan=False).encode(),
@@ -79,7 +117,7 @@ def post(method,**args):
         if type(data.get('code'))!=int:raise Fault('invalid_response')
         if data['code']!=0:
             if method=='Login':raise Fault('access_denied')
-            if method in ('HistoryReadRaw','GetArchiveItems'):raise Fault(f"{method}_error_{data['code']}")
+            if method in ('HistoryReadRaw','GetArchiveItems','GetArchivedEvents'):raise Fault(f"{method}_error_{data['code']}")
             raise Fault('api_error')
         return data
     except (OSError,HTTPException):raise Fault('disconnected') from None
@@ -267,33 +305,11 @@ def history(tag,seconds=30,limit=100,*,paged=False):
         instant(end)
         start=max(end-seconds*1000,meta.get('startTime') or 0)
         valid(0<start<=end)
-        def fetch(lo,hi):
-            result=post('HistoryReadRaw',**args,parameters=dict(startTime=lo,endTime=hi,
-            returnBounds=False,returnFirstLastValue=False,resampleInterval=0),
-            data=[dict(archiveItemId=meta['archiveItemId'],clientHandle=1)])['data']
-            valid(type(result)==list and len(result)==1 and result[0]['archiveItemId']==meta['archiveItemId'])
-            page=result[0]
-            rows=page.get('values',[])
-            valid(type(rows)==list)
-            if page.get('statusCode',0)!=0:raise Fault('archive_unavailable')
-            return rows,bool(page.get('areMoreValues') or page.get('continuationPoint'))
-        if paged:
-            rows=complete_window(fetch,start,end)
-            more=False
-        else:rows,more=fetch(start,end)
-        points=[]
-        for row in rows:
-            valid(type(row)==list and len(row)==3)
-            ms,value,code=row
-            valid(type(ms)==int and start<=ms<=end)
-            point_data=point(dict(sourceTime=ms,value=value,statusCode=code),typ,end,seconds*1000)
-            del point_data['freshness']
-            points.append(point_data)
-        points.sort(key=lambda x:x['source_ms'])
+        points,more=raw_points(args,meta,typ,start,end,paged)
         if paged:return dict(tag=tag,type=typ,start_utc=instant(start),end_utc=instant(end),
                              samples=points,session=state(p))
         return dict(tag=tag,type=typ,start_utc=instant(start),end_utc=instant(end),
-                    samples=points[-limit:],truncated=bool(len(rows)>limit or more))
+                    samples=points[-limit:],truncated=bool(len(points)>limit or more))
     return observe(p,None,query)
 
 def evidence(signal,counter,stale_ms):
@@ -520,3 +536,126 @@ def replay(rows,stale_ms):
                 quality=counts,value_changes=value_changes,counter_increases=advances,
                 disconnects=disconnects,recoveries=recoveries,connection_events=events,windows=windows,
                 scope='Offline observations only. Receipt time is not a source timestamp.')
+
+def raw_points(args,meta,typ,start,end,paged):
+    seconds=(end-start)/1000
+    def fetch(lo,hi):
+        result=post('HistoryReadRaw',**args,parameters=dict(startTime=lo,endTime=hi,
+        returnBounds=False,returnFirstLastValue=False,resampleInterval=0),
+        data=[dict(archiveItemId=meta['archiveItemId'],clientHandle=1)])['data']
+        valid(type(result)==list and len(result)==1 and result[0]['archiveItemId']==meta['archiveItemId'])
+        page=result[0]
+        rows=page.get('values',[])
+        valid(type(rows)==list)
+        if page.get('statusCode',0)!=0:raise Fault('archive_unavailable')
+        return rows,bool(page.get('areMoreValues') or page.get('continuationPoint'))
+    if paged:
+        rows=complete_window(fetch,start,end)
+        more=False
+    else:rows,more=fetch(start,end)
+    points=[]
+    for row in rows:
+        valid(type(row)==list and len(row)==3)
+        ms,value,code=row
+        valid(type(ms)==int and start<=ms<=end)
+        point_data=point(dict(sourceTime=ms,value=value,statusCode=code),typ,end,seconds*1000)
+        del point_data['freshness']
+        points.append(point_data)
+    points.sort(key=lambda x:x['source_ms'])
+    return points,more
+
+def archive_index(p,tags,args):
+    result={}
+    anchor=None
+    for tag in tags:
+        item,typ=p['tags'][tag]
+        res=post('GetArchiveItems',**args,items=[dict(taskId=0,itemId=item,path='',type=typ)])
+        now=res['serverTime']
+        instant(now)
+        anchor=now if anchor is None else anchor
+        entries=res.get('items',[])
+        valid(type(entries)==list and len(entries)<=1)
+        meta=entries[0] if entries else {}
+        code=meta.get('statusCode')
+        valid(code is None or type(code)==int)
+        row=dict(type=typ,status_code=code,state='unavailable')
+        if code==0 and meta.get('archiveItemId'):
+            if meta.get('type')!=typ:row['state']='type_mismatch'
+            else:
+                first,last=meta.get('startTime'),meta.get('endTime')
+                row.update(state='indexed',first_ms=first or None,last_ms=last or None,
+                           first_utc=instant(first) if first else None,last_utc=instant(last) if last else None,
+                           last_age_ms=now-last if last else None)
+                if first and last:valid(last>=first)
+                else:row['state']='no_time_bounds'
+        result[tag]=(row,meta)
+    return anchor,result
+
+def archive_catalog(tags):
+    p=profile()
+    require(1<=len(tags)<=16 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),'select unique allowed aliases')
+    def query(args):
+        now,info=archive_index(p,tags,args)
+        return dict(server_utc=instant(now),tags={t:r for t,(r,_) in info.items()})
+    return observe(p,None,query)
+
+def trend_set(tags,seconds,bins):
+    p=profile()
+    require(1<=len(tags)<=6 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),'select 1..6 allowed aliases')
+    require(1<=seconds<=300 and 1<=bins<=60,'invalid interval or bins')
+    def query(args):
+        end,info=archive_index(p,tags,args)
+        start=end-seconds*1000
+        width=(end-start+1+bins-1)//bins
+        axis=[dict(from_ms=i,to_ms=min(i+width-1,end)) for i in range(start,end+1,width)]
+        out={}
+        for tag,(record,meta) in info.items():
+            out[tag]=dict(record,buckets=[])
+            if record['state']!='indexed':continue
+            lo=max(start,record['first_ms'] or start)
+            points=[]
+            if lo<=end and (not record['last_ms'] or record['last_ms']>=lo):
+                points,_=raw_points(args,meta,record['type'],lo,end,True)
+            series=[dict(samples=0,good=0,minimum=None,maximum=None,last=None) for _ in axis]
+            for x in points:
+                b=series[(x['source_ms']-start)//width]
+                b['samples']+=1
+                v=x['value']
+                if x['quality']!='good' or v is None:continue
+                b['minimum']=v if not b['good'] else min(b['minimum'],v)
+                b['maximum']=v if not b['good'] else max(b['maximum'],v)
+                b['good']+=1
+                b['last']=v
+            out[tag].update(buckets=series,records=len(points),state='observed' if points else 'empty')
+        return dict(start_utc=instant(start),end_utc=instant(end),axis=axis,tags=out,
+                    scope='Same server time interval. No interpolation. Last, min and max use explicit quality 0 only.')
+    return observe(p,None,query)
+
+def alarm_history(seconds=60,limit=100,min_severity=0):
+    p=profile()
+    require(1<=seconds<=3600 and 1<=limit<=200 and 0<=min_severity<=65535,'invalid alarm window')
+    def query(args):
+        now=int(datetime.now(timezone.utc).timestamp()*1000)
+        lo=now-seconds*1000
+        fields=[dict(name=n,type=t) for n,t in [('Active','BOOL'),('Message','STRING'),('Severity','INT'),
+                ('Time','DATE_AND_TIME'),('ActiveTime','DATE_AND_TIME'),('Acked','BOOL'),('UpdateType','STRING')]]
+        options=dict(fields=fields,filter='',taskId=0,path='',startTime=lo,endTime=now,
+                     inverse=True,maxRecs=limit,maxSize=262144)
+        data=post('GetArchivedEvents',**args,**options)
+        rows=data.get('recs',[])
+        valid(type(rows)==list and type(data.get('hasMore',False))==bool)
+        result=[]
+        for row in rows[:limit]:
+            valid(type(row)==list and len(row)==7)
+            active,msg,severity,ts,start,acked,op=row
+            valid((type(active)==bool or active is None) and (type(acked)==bool or acked is None))
+            valid(type(msg)==str and type(severity)==int and type(ts)==int and lo<=ts<=now and type(op)==int)
+            if severity<min_severity:continue
+            duration=ts-start if op==2 and type(start)==int and 0<start<=ts else None
+            result.append(dict(archived_active=active,message=msg[:256],severity=severity,
+                timestamp=instant(ts),active_since=instant(start) if start else None,acknowledged=acked,
+                event={1:'activated',2:'cleared'}.get(op,'other'),update_type=op,duration_ms=duration))
+        result.sort(key=lambda item:item['timestamp'],reverse=True)
+        return dict(start=instant(lo),end=instant(now),clock='local UTC',records=result,
+                    examined=min(len(rows),limit),possibly_more=len(rows)>limit or data.get('hasMore',False))
+    return observe(p,None,query)
