@@ -830,6 +830,56 @@ def counter_review(tag,seconds,max_gap,modulus,rate):
                     **counter_intervals(points,start,end,max_gap,modulus,rate))
     return observe(p,None,query)
 
+class NumericCondition(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True,allow_inf_nan=False)
+    op:str=Field(pattern='^(EqualTo|NotEqualTo|GreaterThan|GreaterThanOrEqualTo|LessThan|LessThanOrEqualTo)$')
+    value:StrictInt|StrictFloat=Field(ge=-1e12,le=1e12)
+
+def select_numeric(points,conditions):
+    from collections import Counter
+    from math import fsum
+    import operator
+    operators=dict(EqualTo=operator.eq,NotEqualTo=operator.ne,GreaterThan=operator.gt,GreaterThanOrEqualTo=operator.ge,
+                   LessThan=operator.lt,LessThanOrEqualTo=operator.le)
+    counts=Counter(p['source_ms'] for p in points)
+    values=[]
+    excluded=0
+    failed=[0]*len(conditions)
+    for row in points:
+        value=row['value']
+        if counts[row['source_ms']]!=1 or row['quality']!='good' or type(value) not in (float,int):
+            excluded+=1
+            continue
+        rejected=False
+        for index,condition in enumerate(conditions):
+            if not operators[condition.op](value,condition.value):
+                failed[index]+=1
+                rejected=True
+        if not rejected:values.append(value)
+    value_sum=fsum(values) if values else None
+    valid(value_sum is None or isfinite(value_sum))
+    return dict(rows=len(points),excluded=excluded,matched=len(values),rejected=len(points)-len(values)-excluded,
+        failed_per_condition=failed,matched_sum=value_sum,matched_mean=value_sum/len(values) if values else None)
+
+def filter_preview(signal,conditions,seconds):
+    require(1<=seconds<=300 and 1<=len(conditions)<=8,'select 1..8 conditions and a window up to 300 seconds')
+    p=profile()
+    names=[k for k,(i,t) in p['tags'].items() if i==signal and t!='BOOL']
+    require(len(names)==1,'expected an approved numeric signal ID')
+    name=names[0]
+    def query(args):
+        end,info=archive_index(p,names,args)
+        start=end-seconds*1000
+        row,meta=info[name]
+        points=[]
+        if row['state']=='indexed':
+            lo,hi=max(start,row['first_ms']),min(end,row['last_ms'])
+            if lo<=hi:points,_=raw_points(args,meta,row['type'],lo,hi,True)
+        return dict(tag=name,type=row['type'],index_state=row['state'],start=instant(start),end=instant(end),
+                    scope='Raw approved archive values only. No report script, resampling, client rendering or revision comparison.',
+                    **select_numeric(points,conditions))
+    return observe(p,None,query)
+
 def trend_set(tags,seconds,bins):
     p=profile()
     require(1<=len(tags)<=6 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),'select 1..6 allowed aliases')

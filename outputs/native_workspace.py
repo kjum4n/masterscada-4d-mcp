@@ -442,3 +442,73 @@ def rewire_report(rev,report,moves,plan_id=None):
             if saved:n.publish(job,head['rows'],rev)
             return dict(revision=job if saved else rev,parent_revision=rev,report=report,plan_id=token,changes=req['moves'],
                         impact=impact,editor_columns=details,changed_count=changed,saved=saved,verified=True)
+
+def filter_ranges(clauses,overrides):
+    check(len(clauses)<=8,'at most eight numeric conditions')
+    names={c.parameter for c in clauses if c.parameter}
+    check(set(overrides)<=names and all(type(v) in (int,float) and -1e12<=v<=1e12 for v in overrides.values()),
+          'unknown filter parameter or invalid value')
+    result=[]
+    for column in sorted({c.column for c in clauses}):
+        lower=upper=None
+        omit=set()
+        indexes=[]
+        for index,c in enumerate(clauses):
+            if c.column!=column:continue
+            indexes.append(index)
+            v=overrides.get(c.parameter,c.value)
+            if c.op in ('EqualTo','GreaterThan','GreaterThanOrEqualTo'):
+                limit=(v,c.op=='GreaterThan')
+                lower=max(lower,limit) if lower else limit
+            if c.op in ('EqualTo','LessThan','LessThanOrEqualTo'):
+                limit=(v,c.op=='LessThan')
+                if not upper or v<upper[0] or (v==upper[0] and limit[1]):upper=limit
+            if c.op=='NotEqualTo':omit.add(v)
+        reason=None
+        if lower and upper:
+            if lower[0]>upper[0]:reason='reversed_bounds'
+            elif lower[0]==upper[0]:
+                if lower[1] or upper[1]:reason='open_single_point'
+                elif lower[0] in omit:reason='excluded_single_point'
+        def bound(pair):
+            return dict(value=pair[0],inclusive=not pair[1]) if pair else None
+        result.append(dict(column=column,conditions=indexes,lower=bound(lower),upper=bound(upper),
+                           excluded=sorted(omit),contradiction=reason))
+    return result
+
+def filter_review(rev,report,band,snapshot,overrides,samples):
+    check(1<=len(band)<=150 and len(samples)<=256,'invalid band or more than 256 sample rows')
+    doc=report_set(rev,[report],None if snapshot is None else [snapshot])[0]
+    source=er.pick(doc['bands'],band)['source']
+    ds=er.pick(doc['sources'],source)
+    clauses=er.conditions(doc,band)
+    check(clauses,'select a filtered numeric band')
+    original=filter_ranges(clauses,{})
+    effective=filter_ranges(clauses,overrides)
+    columns={c.column for c in clauses}
+    for col in columns:
+        check(er.pick(ds['columns'],col).get('numeric') is True,'select numeric columns')
+    tally=[0]*len(clauses)
+    accepted=missing=0
+    for row in samples:
+        check(set(row)<=columns and all(v is None or type(v) in (int,float) and -1e100<=v<=1e100
+                                         for v in row.values()),'unexpected column or sample type')
+        if any(row.get(k) is None for k in columns):
+            missing+=1
+            continue
+        failures=[j for j,c in enumerate(clauses)
+                  if not er.OPS[c.op](row[c.column],overrides.get(c.parameter,c.value))]
+        if not failures:accepted+=1
+        for j in failures:tally[j]+=1
+    runtime=None
+    if len(columns)==1:
+        col=er.pick(ds['columns'],clauses[0].column)
+        if col['kind']=='MsArchiveBindedColumn' and type(col.get('link'))==int and col['link']>0:
+            runtime=dict(signal=col['link'],conditions=[dict(op=c.op,value=overrides.get(c.parameter,c.value)) for c in clauses])
+    return dict(runtime_arguments=runtime,revision=rev,report=report,band=band,source=source,origin='snapshot' if snapshot else 'editor',
+                defaults=original,ranges=effective,default_contradiction=any(r['contradiction'] for r in original),
+                contradiction=any(r['contradiction'] for r in effective),
+                clauses=[dict(c.model_dump(),effective=overrides.get(c.parameter,c.value),failed_rows=tally[j])
+                         for j,c in enumerate(clauses)],
+                samples=dict(total=len(samples),matched=accepted,missing=missing,rejected=len(samples)-accepted-missing),
+                scope='Supported numeric AND filters only. Real-number bounds, no archive read or script evaluation. Counts concern supplied complete rows.')

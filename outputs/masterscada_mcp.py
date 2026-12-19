@@ -1732,11 +1732,11 @@ runtime_watch runtime_alarm_trace runtime_history_page runtime_trend_review
 runtime_observation_review runtime_archive_catalog runtime_trend_set runtime_metrics
 runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archive_totals
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
-runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_feedback_review runtime_counter_review""".split(),
+runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_feedback_review runtime_counter_review runtime_filter_preview""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
-native_report_catalog native_report_read native_report_sources native_report_binding_check native_report_reference_check native_report_compare native_report_audit
+native_report_catalog native_report_read native_report_sources native_report_binding_check native_report_reference_check native_report_filter_review native_report_compare native_report_audit
 native_screen_bindings native_screen_pair_suggest native_screen_pattern_preview native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
 modbus_map_check modbus_map_compare modbus_table_review modbus_readdress_preview""".split()
 }
@@ -1815,6 +1815,18 @@ def native_screen_pattern_preview(expected_revision:str,screen:StrictInt,templat
                                   neighbors:list[StrictInt]|None=None)->dict:
     """Place up to 23 explicit paired graphics on one screen at template positions plus dx/dy. Match equipment routes and prototype names. Retain text and wiring. Include stationary neighbors, up to 47 widgets total. Review the batch with native_design_plan."""
     return design.screen_pattern(expected_revision,screen,template_owner,candidate_owner,pairs,dx,dy,copy_size,neighbors or [],read_db)
+
+@server.tool(annotations=READ_ONLY)
+def native_report_filter_review(expected_revision:str,report:StrictInt,band:str,snapshot:dict|None=None,
+                                overrides:dict[str,StrictFloat|StrictInt]|None=None,
+                                samples:list[dict[str,StrictFloat|StrictInt|None]]|None=None)->dict:
+    """Review numeric AND conditions, contradictory bounds and optional prompted defaults without edits. Supply up to 256 numeric rows keyed by filtered column names. Filter failures can overlap. No report expressions executed."""
+    return workspace.filter_review(expected_revision,report,band,snapshot,overrides or {},samples or [])
+
+@server.tool(annotations=READ_ONLY)
+def runtime_filter_preview(signal:StrictInt,conditions:list[online.NumericCondition],seconds:StrictInt=60)->dict:
+    """Apply one numeric AND selection from native_report_filter_review.runtime_arguments to recent approved raw archive samples. No interpolation, rendering or report changes. Empty result has no sum."""
+    return online.filter_preview(signal,conditions,seconds)
 
 if __name__=="__main__":
     main()
