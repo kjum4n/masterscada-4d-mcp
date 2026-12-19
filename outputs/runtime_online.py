@@ -13,7 +13,7 @@ else:import demo_store as store
 
 URL='http://127.0.0.1:8045'
 TYPES={'INT','DINT','REAL','LREAL','BOOL'}
-METHODS=frozenset('GetState|Login|Logout|CreateDataSubscription|DeleteDataSubscription|CreateMonitoredDataItems|PublishData|HistoryReadRaw|CreateEventSubscription|DeleteEventSubscription|CreateMonitoredEvents|PublishEvents|GetArchiveItems|GetArchivedEvents|RefreshEvents|GetTaskStatistics'.split('|'))
+METHODS=frozenset('GetState|Login|Logout|CreateDataSubscription|DeleteDataSubscription|CreateMonitoredDataItems|PublishData|HistoryReadRaw|CreateEventSubscription|DeleteEventSubscription|CreateMonitoredEvents|PublishEvents|GetArchiveItems|GetArchivedEvents|RefreshEvents|GetTaskStatistics|GetEventsArchiveState'.split('|'))
 lock=Lock()
 
 def require(ok,why):
@@ -25,8 +25,10 @@ def profile():
     try:
         p=json.loads(raw,object_pairs_hook=store.unique_fields,parse_constant=store.reject_constant)
         assert_keys={'url','project_id','version','tags'}
-        require(type(p)==dict and set(p) in (assert_keys,assert_keys|{'confirmations'}) and p['url']==URL and p['project_id']==store.DEMO_GUID,'unapproved fixture')
+        require(type(p)==dict and assert_keys<=set(p)<=assert_keys|{'confirmations','event_archive'} and p['url']==URL and p['project_id']==store.DEMO_GUID,'unapproved fixture')
         require(type(p['version'])==str and re.fullmatch('[0-9]{1,12}',p['version']),'version required')
+        if 'event_archive' in p:
+            require(type(p['event_archive'])==int and 0<p['event_archive']<2**63,'invalid event archive')
         tags=p['tags']
         require(type(tags)==dict and 1<=len(tags)<=32,'select up to 32 local fixture tags')
         ids=set()
@@ -117,7 +119,7 @@ def _post(method,**args):
         if type(data.get('code'))!=int:raise Fault('invalid_response')
         if data['code']!=0:
             if method=='Login':raise Fault('access_denied')
-            if method in ('HistoryReadRaw','GetArchiveItems','GetArchivedEvents'):raise Fault(f"{method}_error_{data['code']}")
+            if method in ('HistoryReadRaw','GetArchiveItems','GetArchivedEvents','GetEventsArchiveState'):raise Fault(f"{method}_error_{data['code']}")
             raise Fault('api_error')
         return data
     except (OSError,HTTPException):raise Fault('disconnected') from None
@@ -684,6 +686,64 @@ def alarm_history(seconds=60,limit=100,min_severity=0,*,pages=1,summary=False,cy
         now=int(datetime.now(timezone.utc).timestamp()*1000)
         lo=now-seconds*1000
         return event_window(args,lo,now,limit,min_severity,pages,summary,'local UTC',cycles=cycles)
+    return observe(p,None,query)
+
+def archive_health(data):
+    error=data.get('errorConnectionCode')
+    detail=data.get('errorConnectionText','')
+    size=data.get('currentArchiveSize')
+    projected=data.get('projectedArchiveOverflowDate')
+    now=data.get('serverTime')
+    valid(error is None or type(error)==int and -(2**31)<=error<2**32)
+    valid(type(detail)==str and (size is None or type(size)==int and 0<=size<2**63))
+    valid(now is None or type(now)==int and 0<now<253402300799000)
+    valid(projected is None or type(projected)==int and 0<=projected<253402300799000)
+    health='error' if error or detail.strip() else 'connected' if error==0 else 'unknown'
+    delta=projected-now if projected and now and health=='connected' else None
+    return dict(archive_connection=health,archive_error_code=error,size_bytes=size,
+        server_utc=instant(now) if now else None,projected_overflow_utc=instant(projected) if projected else None,
+        forecast='unknown' if delta is None else 'due' if delta<=0 else 'projected',remaining_ms=delta)
+
+def probe_event_archive(args,p,seconds):
+    # Use one fixed field. Do not expose events, database details or continuation data.
+    # GetState can omit serverTime. Use the archive clock for an approved tag.
+    now,_=archive_index(p,[next(iter(p['tags']))],args)
+    start=now-seconds*1000
+    data=post('GetArchivedEvents',**args,archiveId=p['event_archive'],
+              fields=[dict(name='Time',type='DATE_AND_TIME')],filter='',taskId=0,path='',
+              startTime=start,endTime=now,inverse=True,maxRecs=1,maxSize=262144)
+    records=data.get('recs',[])
+    valid(type(records)==list and len(records)<=1)
+    valid(type(data.get('hasMore',False))==bool and (records or not data.get('hasMore')))
+    result=dict(read='empty_window',window_seconds=seconds,as_of_utc=instant(now))
+    if records:
+        row=records[0]
+        valid(type(row)==list and len(row)==1 and type(row[0])==int and start<=row[0]<=now)
+        result.update(read='record_observed',latest_utc=instant(row[0]),latest_age_ms=now-row[0])
+    return result
+
+def event_archive_state(seconds=60):
+    require(type(seconds)==int and 1<=seconds<=3600,'invalid archive window')
+    p=profile()
+    require('event_archive' in p,'event archive not configured')
+    def query(args):
+        try:
+            result=archive_health(post('GetEventsArchiveState',**args,archiveId=p['event_archive']))
+        except Fault as exc:
+            reason=str(exc)
+            if not (reason.startswith('GetEventsArchiveState_error_') or reason in ('http_error','access_denied')):
+                raise
+            result=dict(archive_connection='unknown',forecast='unknown',method_error=reason)
+            if reason!=f'GetEventsArchiveState_error_{0x80750000}':
+                return dict(result,read='not_attempted')
+            result['method_status']='BadMethodInvalid'
+        try:
+            return dict(result,**probe_event_archive(args,p,seconds))
+        except Fault as exc:
+            reason=str(exc)
+            if reason.startswith(('GetArchivedEvents_error_','GetArchiveItems_error_')) or reason in ('http_error','access_denied'):
+                return dict(result,read='failed',read_error=reason)
+            raise
     return observe(p,None,query)
 
 def alarm_cycles(rows,window,pages):

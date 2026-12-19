@@ -38,7 +38,7 @@ def main():
             outputs=[[x['id'],x['name'],x['type']] for x in saved['results'][1]['parameters']]
             version=json.loads((folder/'cfg/ProjInfo.json').read_bytes())['VersionEditsInfo']['ProjectVersion']
             os.environ['MS4D_DIAGNOSTIC_PROFILE']=json.dumps(dict(url=api.URL,project_id=store.DEMO_GUID,
-                version=str(version),confirmations=dict(Held='ScanNo',Paused='Confirm'),tags={k:[i,t] for i,k,t in outputs}))
+                version=str(version),event_archive=72083,confirmations=dict(Held='ScanNo',Paused='Confirm'),tags={k:[i,t] for i,k,t in outputs}))
             asyncio.run(exercise(folder,outputs))
 
 async def exercise(folder,outputs):
@@ -181,6 +181,10 @@ async def check(work,call):
             return max(b['maximum'] for b in values['buckets'] if b['good'])
         assert 600<extrema('Level')<1200 and 5000<extrema('Raw')<10000
         print('PASS two aligned trends and a signal without history',flush=True)
+        health=await call('runtime_event_archive_state')
+        print('Event archive health',health,flush=True)
+        assert health['connection']=='connected' and health['read']=='record_observed'
+        assert 0<=health['latest_age_ms']<=60000 and 'message' not in str(health)
         journal=await call('runtime_alarm_history',seconds=60,limit=50)
         assert journal['connection']=='connected' and journal['records'],journal
         for label in ('Bench threshold','Bench interlock'):

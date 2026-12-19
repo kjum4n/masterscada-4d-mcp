@@ -1730,7 +1730,7 @@ runtime_watch runtime_alarm_trace runtime_history_page runtime_trend_review
 runtime_observation_review runtime_archive_catalog runtime_trend_set runtime_metrics
 runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archive_totals
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
-runtime_scale_check runtime_alarm_cycles""".split(),
+runtime_scale_check runtime_alarm_cycles runtime_event_archive_state""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
@@ -1761,6 +1761,11 @@ def main():
 def runtime_alarm_cycles(seconds:StrictInt=60,min_severity:StrictInt=0,page_size:StrictInt=100,pages:StrictInt=4)->dict:
     """Match archived activations and clears across pages by full message, severity and activation time. Return latest 50 cycles, counts of unmatched rows and overlap of paired intervals only. No current state inference or acknowledgements."""
     return online.alarm_history(seconds,page_size,min_severity,pages=pages,cycles=True)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_event_archive_state(seconds:StrictInt=60)->dict:
+    """Check latest archived event time in 1..3600 seconds. Include database state, size and projection if supported. Unknown fields stay unknown. No database addresses, connection texts, settings or raw messages."""
+    return online.event_archive_state(seconds)
 
 if __name__=="__main__":
     main()
