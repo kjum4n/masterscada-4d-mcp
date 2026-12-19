@@ -429,7 +429,13 @@ def archive_coverage_rows(uses,settings):
         else:status='configured'
         item['status']=status
         counts[status]+=1
+    configured=sorted({item['signal'] for item in uses if item['status']=='configured'})
+    wanted=[dict(id=i,type=settings[i]['type']) for i in configured
+            if settings[i].get('type') in ('BOOL','INT','DINT','REAL','LREAL')]
+    batches=[dict(expected=wanted[i:i+6]) for i in range(0,len(wanted),6)]
     return dict(consumers=uses,counts=dict(counts),signals=list(settings.values()),disabled_ids=missing,
+                runtime_batches=batches,unsupported_runtime_ids=sorted(set(configured)-{x['id'] for x in wanted}),
+                all_inputs_planned=bool(uses) and counts['configured']==len(uses) and len(wanted)==len(configured),
                 scope='Stored reference pins and archive columns only. Some displays need current data only. Verify samples in Runtime.')
 
 def archive_coverage(rev,screens,reports,read_db):

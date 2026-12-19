@@ -16,6 +16,8 @@ async def run(rev,info):
         signal=res['signals'][0]
         assert signal['id']==info['reports'][0]['parameter'] and signal['template']==info['template']
         assert not signal['local_template']
+        assert res['all_inputs_planned'] and res['runtime_batches']==[dict(expected=[dict(id=signal['id'],type=signal['type'])])]
+        print('PASS two reports, one Runtime check input',signal['type'],flush=True)
         restricted=dict(id=signal['id'],expected_enabled=True,expected_template=signal['template'],enabled=False)
         await call('native_signal_archive_plan',expected_revision=rev,targets=[restricted],error='external archive template')
         print('PASS two reports, one archive source, shared system template protected')

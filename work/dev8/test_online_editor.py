@@ -172,6 +172,18 @@ async def check(work,call):
         print('Archive states',{k:x['state'] for k,x in meta['tags'].items()},flush=True)
         assert meta['tags']['Raw']['state']==meta['tags']['Level']['state']=='indexed'
         assert meta['tags']['Frozen']['state'] in ('no_time_bounds','unavailable')
+        profile=api.profile()
+        def expected_tag(name):
+            i,t=profile['tags'][name]
+            return dict(id=i,type=t)
+        inputs=[expected_tag(tag) for tag in chosen]
+        checked=await call('runtime_archive_check',expected=inputs,seconds=20,min_good=3)
+        print('Archive input checks',[(r['alias'],r['issues'],r.get('unique_good')) for r in checked['checks']],flush=True)
+        assert not checked['passed'] and all(r['passed'] for r in checked['checks'][:2])
+        assert not checked['checks'][2]['passed']
+        strict=await call('runtime_archive_check',expected=inputs[:2],seconds=20,max_gap_ms=100)
+        assert all('gap_over_limit' in x['issues'] for x in strict['checks'])
+        await call('runtime_archive_check',expected=[dict(inputs[0],type='BOOL')],error='archive ID or type')
         series=await call('runtime_trend_set',tags=chosen,seconds=20,bins=6)
         assert len(series['axis'])==6 and series['tags']['Frozen']['buckets']==[]
         def extrema(alias):

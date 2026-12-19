@@ -646,6 +646,54 @@ def archive_catalog(tags):
         return dict(server_utc=instant(now),tags={t:r for t,(r,_) in info.items()})
     return observe(p,None,query)
 
+class ArchiveInput(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    id:StrictInt=Field(gt=0,lt=2**63)
+    type:str=Field(pattern='^(BOOL|REAL|LREAL|INT|DINT)$')
+
+def check_points(points,start,end,minimum,max_gap_ms):
+    from collections import Counter
+    times=Counter(p['source_ms'] for p in points)
+    good=[p['source_ms'] for p in points if p['quality']=='good' and p['value'] is not None and times[p['source_ms']]==1]
+    stamps=[start,*sorted(good),end]
+    gap=max(b-a for a,b in zip(stamps,stamps[1:]))
+    issues=[]
+    if not points:issues.append('empty_window')
+    if any(n>1 for n in times.values()):issues.append('duplicate_timestamp')
+    if any(p['value'] is None for p in points):issues.append('null_value')
+    if any(p['quality']!='good' for p in points):issues.append('unconfirmed_quality')
+    if len(good)<minimum:issues.append('insufficient_good_samples')
+    if max_gap_ms is not None and gap>max_gap_ms:issues.append('gap_over_limit')
+    return dict(records=len(points),unique_good=len(good),largest_gap_ms=gap,issues=issues,
+                passed=not issues,latest_good_utc=instant(max(good)) if good else None)
+
+def archive_check(expected,seconds,minimum,max_gap_ms):
+    require(1<=len(expected)<=6 and len({x.id for x in expected})==len(expected),'select 1..6 unique archive inputs')
+    require(1<=seconds<=300 and 1<=minimum<=1000 and (max_gap_ms is None or 1<=max_gap_ms<=seconds*1000),
+            'invalid archive check bounds')
+    p=profile()
+    approved={(i,typ):tag for tag,(i,typ) in p['tags'].items()}
+    require(all((x.id,x.type) in approved for x in expected),'archive ID or type not in profile')
+    tags=[approved[(x.id,x.type)] for x in expected]
+    def query(args):
+        end,info=archive_index(p,tags,args)
+        start=end-seconds*1000
+        results=[]
+        for x,tag in zip(expected,tags,strict=True):
+            row,meta=info[tag]
+            evidence=dict(id=x.id,type=x.type,alias=tag,index_state=row['state'])
+            if row['state']!='indexed':
+                evidence.update(passed=False,issues=[row['state']])
+            else:
+                lo,hi=max(start,row['first_ms']),min(end,row['last_ms'])
+                points=[]
+                if lo<=hi:points,_=raw_points(args,meta,x.type,lo,hi,True)
+                evidence.update(check_points(points,start,end,minimum,max_gap_ms))
+            results.append(evidence)
+        return dict(passed=all(r['passed'] for r in results),checks=results,start=instant(start),end=instant(end),
+                    min_good=minimum,max_gap_ms=max_gap_ms,scope='Approved signal IDs and types only. No revision identity, interpolation or source freshness inference.')
+    return observe(p,None,query)
+
 def trend_set(tags,seconds,bins):
     p=profile()
     require(1<=len(tags)<=6 and len(set(tags))==len(tags) and all(t in p['tags'] for t in tags),'select 1..6 allowed aliases')

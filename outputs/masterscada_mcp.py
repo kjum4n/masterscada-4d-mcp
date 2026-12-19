@@ -1583,7 +1583,7 @@ def native_signal_archive_apply(expected_revision:str,targets:list[design.Archiv
 
 @server.tool(annotations=READ_ONLY)
 def native_archive_coverage(expected_revision:str,screens:list[StrictInt]|None=None,reports:list[StrictInt]|None=None)->dict:
-    """Map archive report columns and reference pins on up to eight screens and eight reports to stored local archive settings. Separate disabled or unbound signals from unsupported inputs."""
+    """Map archive report columns and reference pins on up to eight screens and eight reports to stored local archive settings. Separate disabled or unbound signals from unsupported inputs. Pass each runtime_batches entry to runtime_archive_check on the corresponding verified bench."""
     return inspect_native.archive_coverage(expected_revision,screens or [],reports or [],read_db)
 
 @server.tool(annotations=READ_ONLY)
@@ -1731,7 +1731,7 @@ runtime_watch runtime_alarm_trace runtime_history_page runtime_trend_review
 runtime_observation_review runtime_archive_catalog runtime_trend_set runtime_metrics
 runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archive_totals
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
-runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check""".split(),
+runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
@@ -1772,6 +1772,11 @@ def runtime_event_archive_state(seconds:StrictInt=60)->dict:
 def runtime_alarm_check(expected:list[online.AlarmExpectation],seconds:StrictInt=60,page_size:StrictInt=100,pages:StrictInt=4)->dict:
     """Compare 1..32 distinct expected message/severity pairs with archived activations and clears. Missing or clipped evidence never passes. Exact labels only, no equipment identity or current state."""
     return online.alarm_check(expected,seconds,page_size,pages)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_archive_check(expected:list[online.ArchiveInput],seconds:StrictInt=60,min_good:StrictInt=1,max_gap_ms:StrictInt|None=None)->dict:
+    """Check one runtime_batches entry from native_archive_coverage against up to 6 approved IDs and types. Count good unique samples and optionally enforce a gap bound including both window edges. No sample values returned."""
+    return online.archive_check(expected,seconds,min_good,max_gap_ms)
 
 if __name__=="__main__":
     main()

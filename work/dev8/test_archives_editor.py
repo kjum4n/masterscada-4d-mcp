@@ -15,6 +15,7 @@ async def run(rev,ids,template,screen):
             return await call('native_archive_coverage',expected_revision=version,screens=[screen])
         original=await coverage(rev)
         assert original['counts']==dict(disabled=3),original
+        assert not original['runtime_batches'] and not original['all_inputs_planned']
         old=await read(rev)
         print('Initial',[(x['name'],x['enabled'],x['template_name']) for x in old],flush=True)
         assert old[0]['enabled'] and old[0]['template']==template
@@ -34,6 +35,7 @@ async def run(rev,ids,template,screen):
         rows=await read(updated)
         uses=await coverage(updated)
         assert uses['counts']==dict(configured=1,disabled=2) and ids[2] not in uses['disabled_ids'],uses
+        assert not uses['all_inputs_planned'] and uses['runtime_batches']==[dict(expected=[dict(id=ids[2],type=rows[2]['type'])])]
         print('PASS trend coverage before and after',original['counts'],uses['counts'],flush=True)
         assert rows[0]==old[0] and all(x['enabled'] and x['template']==template for x in rows)
         assert [x['tracked_links'] for x in rows]==[x['tracked_links'] for x in old]
@@ -47,7 +49,33 @@ async def run(rev,ids,template,screen):
         undo=await call('native_restore_plan',**restore)
         assert (await call('native_restore_apply',**restore,plan_id=undo['plan_id']))['switched']
         assert await read(rev)==old
-        print('PASS archive assignment, flag, reopen, journal, no-op and restore')
+        print('PASS archive assignment, flag, reopen, journal, no-op and restore',flush=True)
+        return updated,uses['runtime_batches'][0]
+
+async def check_runtime(folder,outputs,batch):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    import native_design as d
+    import runtime_online as api
+    version=json.loads((folder/'cfg/ProjInfo.json').read_bytes())['VersionEditsInfo']['ProjectVersion']
+    os.environ['MS4D_DIAGNOSTIC_PROFILE']=json.dumps(dict(url=api.URL,project_id=s.DEMO_GUID,
+        version=str(version),tags={name:[i,typ] for i,name,typ in outputs if name=='Fault'}))
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        async with client.connect(profile='runtime') as (_,call):
+            work=executor.submit(d.n.demo_bench.run,s,folder,outputs,{'finish':[0,200]}, {},
+                judge=lambda rows:dict(scans=len(rows)),diagnostics=True)
+            trace=folder/'bench/trace.jsonl'
+            while not trace.exists() or trace.stat().st_size<40:
+                if work.done():raise RuntimeError(work.result())
+                time.sleep(.1)
+            time.sleep(12)
+            evidence=await call('runtime_archive_check',**batch,seconds=30,min_good=2)
+            print('Trend source in saved revision',evidence.get('checks'),flush=True)
+            assert evidence['passed'] and evidence['checks'][0]['alias']=='Fault'
+            result=work.result()
+            assert result['stopped'] and result['imitation'] and not result['tag_writes']
+            assert (await call('runtime_archive_check',**batch))==dict(connection='disconnected')
+            print('PASS offline trend input confirmed by Runtime, disconnected after shutdown')
 req=request()
 with s.editor_lock():
     src,base=s.checked('baseline')
@@ -76,4 +104,12 @@ with s.editor_lock():
             shutil.copytree(stage/'Examples',folder)
             receipt=json.dumps(dict(revision=rev,files={x:s.sha(stage/'Examples'/x) for x in s.FILES},parent=None,rows=[]))
             for name in (rev+'.json','active.json'):(lab/'native'/name).write_text(receipt)
-            asyncio.run(run(rev,ids,template,verified['results'][2]['id']))
+            child,batch=asyncio.run(run(rev,ids,template,verified['results'][2]['id']))
+            if '--runtime' in sys.argv:
+                if os.getenv('MS4D_TRUSTED_TEST_HOST')!='1':raise RuntimeError('Trusted host opt-in required')
+                import native_design as design
+                source=lab/'native'/child/'Examples'
+                with s.stage_from(source,s.digest(source)) as runtime:
+                    assembled=design.n.st.build(s,runtime)
+                    outputs=[[x['id'],x['name'],x['type']] for x in verified['results'][1]['parameters']]
+                    asyncio.run(check_runtime(assembled,outputs,batch))
