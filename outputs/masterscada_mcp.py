@@ -1687,9 +1687,10 @@ def runtime_scale_check(expected:dict[str,online.ScaleExpectation],seconds:Stric
     return online.scale_check(expected,seconds,tolerance)
 
 @server.tool(annotations=READ_ONLY)
-def native_analog_template_preview(expected_revision:str,source:StrictInt,targets:list[StrictInt],fields:list[design.LimitName])->dict:
-    """Prepare selected threshold values from one fixed analog scale for 1..31 matching attributes. Check units, ranges and enabled fields. Pass plan_arguments to native_analog_scale_plan."""
-    return design.analog_template(expected_revision,source,targets,fields)
+def native_analog_template_preview(expected_revision:str,source:StrictInt,targets:list[StrictInt],fields:list[design.LimitName],
+                                   copy_priorities:StrictBool=False,prefix_messages:StrictBool=False)->dict:
+    """Prepare selected threshold values from one fixed analog scale for 1..31 matching attributes. Optionally copy priorities and prefix messages with each target name. Duplicate generated messages block the batch. Pass plan_arguments to native_analog_scale_plan."""
+    return design.analog_template(expected_revision,source,targets,fields,copy_priorities,prefix_messages)
 
 @server.tool(annotations=READ_ONLY)
 def modbus_map_check(rows:list[modbus_map.Channel],align32:StrictBool=False)->dict:
@@ -1730,7 +1731,7 @@ runtime_watch runtime_alarm_trace runtime_history_page runtime_trend_review
 runtime_observation_review runtime_archive_catalog runtime_trend_set runtime_metrics
 runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archive_totals
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
-runtime_scale_check runtime_alarm_cycles runtime_event_archive_state""".split(),
+runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
@@ -1766,6 +1767,11 @@ def runtime_alarm_cycles(seconds:StrictInt=60,min_severity:StrictInt=0,page_size
 def runtime_event_archive_state(seconds:StrictInt=60)->dict:
     """Check latest archived event time in 1..3600 seconds. Include database state, size and projection if supported. Unknown fields stay unknown. No database addresses, connection texts, settings or raw messages."""
     return online.event_archive_state(seconds)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_alarm_check(expected:list[online.AlarmExpectation],seconds:StrictInt=60,page_size:StrictInt=100,pages:StrictInt=4)->dict:
+    """Compare 1..32 distinct expected message/severity pairs with archived activations and clears. Missing or clipped evidence never passes. Exact labels only, no equipment identity or current state."""
+    return online.alarm_check(expected,seconds,page_size,pages)
 
 if __name__=="__main__":
     main()

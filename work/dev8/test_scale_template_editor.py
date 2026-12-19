@@ -15,11 +15,18 @@ async def run(rev,ids):
         assert blocked['blocked'] and blocked['plan_arguments'] is None and not blocked['edits']
         preview=await call('native_analog_template_preview',expected_revision=rev,**args)
         assert not preview['blocked'] and preview['unit']=='m' and len(preview['targets'][0]['changes'])==2
-        print('PASS staged template, blocked mixed batch',flush=True)
+        assert all(x['field'] in ('Hi','Lo') for x in preview['targets'][0]['changes'])
+        args.update(copy_priorities=True,prefix_messages=True)
+        preview=await call('native_analog_template_preview',expected_revision=rev,**args)
+        assert not preview['blocked'] and len(preview['targets'][0]['changes'])==6
+        print('PASS staged template, scoped messages, two priorities and blocked mixed batch',flush=True)
         plan=await call('native_analog_scale_plan',**preview['plan_arguments'])
         saved=await call('native_analog_scale_apply',**preview['plan_arguments'],plan_id=plan['plan_id'])
         child=saved['revision']
         assert saved['saved'] and saved['signals'][0]['id']==target
+        row=saved['signals'][0]
+        assert row['messages']['Hi']=='Mirror / Synthetic upper limit' and row['messages']['Lo']=='Mirror / Synthetic lower limit'
+        assert row['priorities']['Lo']==row['priorities']['Hi']==500
         repeat=await call('native_analog_template_preview',expected_revision=child,**args)
         assert not repeat['blocked'] and not repeat['edits'] and repeat['plan_arguments'] is None
         undo=dict(expected_revision=child,target_revision=rev)

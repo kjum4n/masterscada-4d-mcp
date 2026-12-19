@@ -746,6 +746,42 @@ def event_archive_state(seconds=60):
             raise
     return observe(p,None,query)
 
+class AlarmExpectation(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    message:str=Field(min_length=1,max_length=180)
+    severity:StrictInt=Field(ge=0,le=65535)
+
+def compare_alarms(expected,window):
+    groups={}
+    for item in expected:
+        groups[item.message]=dict(message=item.message,expected_severity=item.severity,activated=0,cleared=0,observed=set())
+    for event in window['records']:
+        row=groups.get(event['message'])
+        if row is None or event['event'] not in ('activated','cleared'):continue
+        row[event['event']]+=1
+        row['observed'].add(event['severity'])
+    for row in groups.values():
+        observed=sorted(row.pop('observed'))
+        row['observed_severities']=observed[:16]
+        row['severities_truncated']=len(observed)>16
+        if len(observed)>1:row['result']='conflicting_priorities'
+        elif observed and row['expected_severity']!=observed[0]:row['result']='wrong_priority'
+        elif window['possibly_more']:row['result']='incomplete_window'
+        elif not observed:row['result']='not_observed'
+        elif not row['activated']:row['result']='clear_only'
+        else:row['result']='matched'
+    result={k:v for k,v in window.items() if k!='records'}
+    return dict(result,passed=all(r['result']=='matched' for r in groups.values()),
+                checks=list(groups.values()),scope='Exact archive labels. Equipment identity and live state are not verified.')
+
+def alarm_check(expected,seconds,page_size,pages):
+    require(1<=len(expected)<=32 and len({x.message.casefold() for x in expected})==len(expected)
+            and all(x.message.isprintable() and x.message==x.message.strip() for x in expected),
+            'select 1..32 unique plain alarm messages')
+    result=alarm_history(seconds,page_size,0,pages=pages)
+    if result.get('connection')!='connected':return result
+    return compare_alarms(expected,result)
+
 def alarm_cycles(rows,window,pages):
     """Match only unambiguous pairs. Times are integer milliseconds on half-open intervals."""
     pairs={}

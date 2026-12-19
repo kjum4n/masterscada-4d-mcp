@@ -50,6 +50,7 @@ partial class Probe{
                 scale.UseLo=true;
                 scale.ActiveHi=true;
                 scale.ActiveLo=true;
+                if(mirror){scale.HiPriority=560;scale.LoPriority=440;}
                 scale.HiText="Synthetic upper limit";
                 scale.LoText="Synthetic lower limit";
                 tx.Commit();

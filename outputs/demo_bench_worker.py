@@ -35,7 +35,10 @@ def observe(cfg,watch):
                 for rec in result['recs']:
                     name=keys[rec['clientHandle']-1]
                     values[name]=rec.get('value')
-                print(json.dumps({'t':round(time.monotonic()-start,3),**values}),file=f)
+                row={'t':round(time.monotonic()-start,3),**values}
+                if cfg.get('record_packet'):
+                    row['_packet']=[keys[r['clientHandle']-1] for r in result['recs']]
+                print(json.dumps(row),file=f)
                 if values.get('ScanNo',0)>=cfg['end']:return
             time.sleep(.015)
 

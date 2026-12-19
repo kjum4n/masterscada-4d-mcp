@@ -96,6 +96,7 @@ http {
 """.replace('METHODS',methods),encoding='ascii')
     info=json.loads((root/'cfg/ProjInfo.json').read_bytes())
     cfg=dict(version=info['VersionEditsInfo']['ProjectVersion'],outputs=outputs,end=phases['finish'][1],
+             record_packet=diagnostics,
              config_hash=hashlib.sha256((root/'cfg/config.bin').read_bytes()).hexdigest())
     (root/'bench.json').write_text(json.dumps(cfg),encoding='ascii')
     proc=subprocess.Popen([sys.executable,'-B',str(Path(__file__).with_name('demo_bench_worker.py').resolve())],

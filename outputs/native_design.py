@@ -219,6 +219,19 @@ Fault := Level >= (({c}) + ({d})) / 2.0;"""
           dict(op='structured',parent=['ProcessBench'],unit=dict(name='BenchModel',variables=pins,blocks=[],definitions=[],body=body,feeds=[])),
           dict(op='design_test',design=dict(items=config)),dict(op='startup',parent=['ProcessBench'],name='Panel')])
 
+def judge_packets(rows,scale):
+    # Fault is a held Boolean. The three changing numeric values must be in one notification.
+    complete=[]
+    for row in rows:
+        fields=row.get('_packet')
+        check(type(fields)==list,'missing packet metadata')
+        if all(fields.count(k)==1 for k in ('ScanNo','Raw','Level')):
+            complete.append(row)
+    check(len(complete)*100>=95*len(rows),'insufficient complete packets')
+    report=judge_trace(complete,scale)
+    report.update(packets=len(rows),complete_packets=len(complete),partial_or_duplicate=len(rows)-len(complete))
+    return report
+
 def judge_trace(rows,scale):
     a,b,c,d=(scale[k] for k in SCALE)
     checked={}
@@ -774,12 +787,22 @@ def analog(rev,ids=None,edits=None,plan_id=None):
                         runtime_expectations=expectations,
                         saved=saved,verified=True)
 
-def prepare_scale_template(source,targets,fields):
+def prepare_scale_template(source,targets,fields,copy_priorities=False,prefix_messages=False):
     check(1<=len(fields)<=4 and len(set(fields))==len(fields) and set(fields)<={'LoLo','Lo','Hi','HiHi'},
           'select distinct threshold names')
     check(source['editable'] and not scale_issues(source) and all(source['enabled'][key] for key in fields),
           'select enabled thresholds on a fixed source')
     check(type(source['unit'])==str and bool(source['unit'].strip()),'source engineering unit required')
+    def settings(row):
+        result={k:row['values'][k] for k in fields}
+        for k in fields:
+            if copy_priorities:
+                result[k+'Priority']=row['priorities'][k]
+            if prefix_messages:
+                result[k+'Text']=row['messages'][k]
+        return result
+    proposed=settings(source)
+    used={}
     reports=[]
     edits=[]
     blocked=False
@@ -794,21 +817,46 @@ def prepare_scale_template(source,targets,fields):
             if scale_issues(row):findings.append('invalid_target')
         changes=[]
         if not findings:
-            edit=ScaleEdit(id=row['id'],expected={k:row['values'][k] for k in fields},
-                           values={k:source['values'][k] for k in fields})
-            try:_,changes,_=scale_prediction([row],[edit])
-            except p.ToolError:findings.append('invalid_result')
+            desired=dict(proposed)
+            if prefix_messages:
+                if type(row.get('name'))!=str or not row['name'].strip():findings.append('missing_name')
+                for k in fields:
+                    text=source['messages'][k]
+                    if not isinstance(text,str) or not text.strip():
+                        findings.append('missing_message')
+                        continue
+                    desired[k+'Text']=f"{row['name']} / {text}"
+            try:
+                edit=ScaleEdit(id=row['id'],expected=settings(row),values=desired)
+                predicted,changes,_=scale_prediction([row],[edit])
+                if prefix_messages:
+                    for key,enabled in row['enabled'].items():
+                        if enabled:
+                            message=predicted[0]['messages'].get(key)
+                            if message:used.setdefault(message.strip().casefold(),[]).append((row['id'],key))
+            except (p.ToolError,ValueError):findings.append('invalid_result')
             if changes:edits.append(edit.model_dump())
         if findings:blocked=True
         reports.append(dict(id=row['id'],name=row['name'],changes=changes,issues=findings))
+    if prefix_messages:
+        for key,enabled in source['enabled'].items():
+            text=source['messages'].get(key)
+            if enabled and text:used.setdefault(text.strip().casefold(),[]).append((source['id'],key))
+        conflicts={i for group in used.values() if len(group)>1 and
+                   any(i!=source['id'] and k in fields for i,k in group) for i,_ in group}
+        for report in reports:
+            if report['id'] in conflicts:
+                report['issues'].append('duplicate_message')
+                blocked=True
     return dict(source=source['id'],fields=fields,targets=reports,blocked=blocked,
+                copy_priorities=copy_priorities,prefix_messages=prefix_messages,
                 edits=edits if not blocked else [],unit=source['unit'],
-                scope='Existing enabled threshold values only. Flags, messages, hysteresis, priorities and archives stay local.')
+                scope='Enabled thresholds plus selected alarm fields. Flags, hysteresis and archives stay local. Message uniqueness checked within selection only.')
 
-def analog_template(rev,source,targets,fields):
+def analog_template(rev,source,targets,fields,copy_priorities=False,prefix_messages=False):
     check(1<=len(targets)<=31,'select 1..31 targets')
     result=analog(rev,ids=[source,*targets])
     origin,*rows=result['signals']
-    preview=prepare_scale_template(origin,rows,fields)
+    preview=prepare_scale_template(origin,rows,fields,copy_priorities,prefix_messages)
     return dict(revision=rev,**preview,plan_arguments=dict(expected_revision=rev,edits=preview['edits'])
                 if preview['edits'] else None)

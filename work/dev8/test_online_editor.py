@@ -79,7 +79,7 @@ async def exercise(folder,outputs):
                 assert all(values=={True,False} for values in seen.values()),seen
                 print('PASS AI scale bounds, both active flag states and Runtime shutdown')
                 return
-            work=start(folder,295,lambda rows:d.judge_trace(rows,scale))
+            work=start(folder,345,lambda rows:d.judge_packets(rows,scale))
             first=await verify_source(call)
             await check(work,call)
             assert await call('runtime_watch',tags=['Held'])==dict(connection='disconnected')
@@ -192,6 +192,14 @@ async def check(work,call):
             clear=next(x for x in events if x['event']=='cleared')
             assert 4000<=clear['duration_ms']<=6000
             assert any(x['event']=='activated' and x['timestamp']==clear['active_since'] for x in events)
+        expected=[dict(message='Bench interlock',severity=6),dict(message='Bench threshold',severity=4)]
+        checked=await call('runtime_alarm_check',expected=expected,page_size=2,pages=8)
+        assert checked['passed'] and all(r['activated'] and r['cleared'] for r in checked['checks'])
+        wrong=await call('runtime_alarm_check',expected=[dict(expected[0],severity=4),dict(message='Absent',severity=4)])
+        assert not wrong['passed'] and [r['result'] for r in wrong['checks']]==['wrong_priority','not_observed']
+        short=await call('runtime_alarm_check',expected=expected,page_size=1,pages=1)
+        assert not short['passed'] and short['possibly_more']
+        print('PASS message checks, priorities, missing activation and incomplete window',flush=True)
         selected=await call('runtime_alarm_history',seconds=60,limit=50,min_severity=6)
         assert selected['records'] and all(x['message']=='Bench interlock' for x in selected['records'])
         print('Archived activations and clears',len(journal['records']),'filter verified',flush=True)
@@ -213,7 +221,8 @@ async def check(work,call):
         context=await call('runtime_event_context',tags=chosen,seconds=30,radius_ms=2000,min_severity=6)
         assert context['clock']=='server UTC' and not context['possibly_more']
         assert context['records'] and all(e['message']=='Bench interlock' for e in context['records'])
-        evidence=next(e for e in context['records'] if e['event']=='cleared')
+        # The newest clear can precede the next archive sample. Check the first complete test cycle.
+        evidence=min((e for e in context['records'] if e['event']=='cleared'),key=lambda e:e['event_ms'])
         for key in ['Level','Raw']:
             signals=evidence['signals'][key]
             assert signals['before']['usable'] and signals['after']['usable']
