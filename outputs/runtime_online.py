@@ -676,17 +676,63 @@ def trend_set(tags,seconds,bins):
                     scope='Same server time interval. No interpolation. Last, min and max use explicit quality 0 only.')
     return observe(p,None,query)
 
-def alarm_history(seconds=60,limit=100,min_severity=0,*,pages=1,summary=False):
+def alarm_history(seconds=60,limit=100,min_severity=0,*,pages=1,summary=False,cycles=False):
     require(1<=pages<=8 and limit*pages<=800,'invalid event page budget')
     p=profile()
     require(1<=seconds<=3600 and 1<=limit<=200 and 0<=min_severity<=65535,'invalid alarm window')
     def query(args):
         now=int(datetime.now(timezone.utc).timestamp()*1000)
         lo=now-seconds*1000
-        return event_window(args,lo,now,limit,min_severity,pages,summary,'local UTC')
+        return event_window(args,lo,now,limit,min_severity,pages,summary,'local UTC',cycles=cycles)
     return observe(p,None,query)
 
-def event_window(args,lo,now,limit,min_severity,pages,summary,clock):
+def alarm_cycles(rows,window,pages):
+    """Match only unambiguous pairs. Times are integer milliseconds on half-open intervals."""
+    pairs={}
+    issues=dict(other=0,missing_key=0,missing_activation=0,missing_clear=0,ambiguous=0)
+    for r in rows:
+        event=r['event']
+        if event=='other':
+            issues['other']+=1
+            continue
+        start=r['timestamp'] if event=='activated' else r['active_since']
+        if (not r['message'].strip() or not start or
+            (event=='cleared' and r['duration_ms'] is None) or
+            (event=='activated' and r['active_since'] not in (None,start))):
+            issues['missing_key']+=1
+            continue
+        group=pairs.setdefault((r['message'],r['severity'],start),{'activated':[],'cleared':[]})
+        group[event].append(r)
+    cycles=[]
+    deltas={}
+    for (label,severity,start),pair in pairs.items():
+        a,b=pair['activated'],pair['cleared']
+        if len(a)>1 or len(b)>1:
+            issues['ambiguous']+=len(a)+len(b)
+        elif not a:issues['missing_activation']+=1
+        elif not b:issues['missing_clear']+=1
+        else:
+            lo,hi=a[0]['event_ms'],b[0]['event_ms']
+            cycles.append(dict(message=label[:256],label_truncated=len(label)>256,severity=severity,
+                               activated=start,cleared=b[0]['timestamp'],duration_ms=hi-lo))
+            deltas[lo]=deltas.get(lo,0)+1
+            deltas[hi]=deltas.get(hi,0)-1
+    peak=overlap=union=depth=last=0
+    for t in sorted(deltas):
+        if depth>0:union+=t-last
+        if depth>1:overlap+=t-last
+        depth+=deltas[t]
+        peak=max(peak,depth)
+        last=t
+    cycles.sort(key=lambda r:r['cleared'],reverse=True)
+    return dict(window,pages=pages,matched=len(rows),unpaired_rows=issues,
+        key='full message, severity and activation timestamp, not equipment identity',
+        paired_count=len(cycles),cycles=cycles[:50],cycles_truncated=len(cycles)>50,
+        paired_only=dict(peak_concurrent=peak,any_active_ms=union,overlap_ms=overlap,
+                         cumulative_ms=sum(r['duration_ms'] for r in cycles)),
+        partial=window['possibly_more'] or bool(sum(issues.values())-issues['other']))
+
+def event_window(args,lo,now,limit,min_severity,pages,summary,clock,*,cycles=False):
     fields=[dict(name=n,type=t) for n,t in [('Active','BOOL'),('Message','STRING'),('Severity','INT'),
             ('Time','DATE_AND_TIME'),('ActiveTime','DATE_AND_TIME'),('Acked','BOOL'),('UpdateType','STRING')]]
     options=dict(fields=fields,filter='',taskId=0,path='',startTime=lo,endTime=now,
@@ -712,11 +758,12 @@ def event_window(args,lo,now,limit,min_severity,pages,summary,clock):
         valid(type(msg)==str and type(severity)==int and type(ts)==int and lo<=ts<=now and type(op)==int)
         if severity<min_severity:continue
         duration=ts-start if op==2 and type(start)==int and 0<start<=ts else None
-        result.append(dict(archived_active=active,message=msg[:256],severity=severity,
+        result.append(dict(archived_active=active,message=msg if cycles else msg[:256],severity=severity,
             timestamp=instant(ts),event_ms=ts,active_since=instant(start) if start else None,acknowledged=acked,
             event={1:'activated',2:'cleared'}.get(op,'other'),update_type=op,duration_ms=duration))
     result.sort(key=lambda item:item['timestamp'],reverse=True)
     window=dict(start=instant(lo),end=instant(now),clock=clock,examined=len(rows),possibly_more=more)
+    if cycles:return alarm_cycles(result,window,number)
     if not summary:return dict(window,records=result)
     groups={}
     for event in result:

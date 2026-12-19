@@ -53,10 +53,10 @@ async def exercise(folder,outputs):
                     time.sleep(.1)
                 return work
             if '--scale' in sys.argv:
-                work=start(folder,115,lambda rows:dict(scans=len(rows)))
+                work=start(folder,190,lambda rows:dict(scans=len(rows)))
                 observations=[]
                 seen={'ActiveHi':set(),'ActiveLo':set()}
-                for i in range(4):
+                for i in range(6):
                     data=await call('runtime_scale_read',tags=['Level','Raw'],seconds=2)
                     assert data['connection']=='connected',data
                     row=data['tags']['Level']
@@ -67,6 +67,13 @@ async def exercise(folder,outputs):
                         states=row['activity'].get(flag,{})
                         if states.get('observed_true'):seen[flag].add(True)
                         if states.get('observed_false'):seen[flag].add(False)
+                cycles=await call('runtime_alarm_cycles',seconds=60,min_severity=500,page_size=3,pages=8)
+                assert not cycles['possibly_more'] and cycles['pages']>=2
+                labels={r['message'] for r in cycles['cycles']}
+                assert {'Synthetic upper limit','Synthetic lower limit'}<=labels
+                assert all(r['severity']==500 and 0<r['duration_ms']<5000 for r in cycles['cycles'])
+                assert cycles['paired_only']['overlap_ms']==0
+                print('PASS archived AI alarms',cycles['paired_count'],cycles['paired_only'],flush=True)
                 assert work.result()['stopped']
                 assert all(x.get('Hi')==850 and x.get('Lo')==180 for x in observations)
                 assert all(values=={True,False} for values in seen.values()),seen
@@ -189,6 +196,14 @@ async def check(work,call):
         assert report['pages']>=3 and not report['possibly_more'] and report['matched']>=len(journal['records'])
         assert report['group_count']==2 and all(g['activated']>=1 and g['timed_clears']>=1
             and 4000<=g['longest_ms']<=6000 for g in report['groups'])
+        cycles=await call('runtime_alarm_cycles',seconds=60,page_size=2,pages=8)
+        print('Archive cycles',cycles['paired_count'],cycles['paired_only'],cycles['unpaired_rows'],flush=True)
+        assert cycles['pages']>=3 and not cycles['possibly_more']
+        assert {x['message'] for x in cycles['cycles']}=={'Bench threshold','Bench interlock'}
+        assert all(4000<=x['duration_ms']<=6000 for x in cycles['cycles'])
+        assert cycles['paired_only']['peak_concurrent']==2 and cycles['paired_only']['overlap_ms']>0
+        cut=await call('runtime_alarm_cycles',seconds=60,page_size=1,pages=1)
+        assert cut['partial'] and cut['possibly_more'] and not cut['cycles']
         limited=await call('runtime_alarm_summary',seconds=60,page_size=2,pages=1)
         assert limited['possibly_more'] and limited['examined']==2
         context=await call('runtime_event_context',tags=chosen,seconds=30,radius_ms=2000,min_severity=6)
