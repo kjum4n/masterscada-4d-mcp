@@ -9,11 +9,15 @@ s=ms.store
 async def run(rev):
     from datetime import datetime
     async with client.connect(profile='objects') as (_,call):
-        batch=dict(name='MeterUnit',owner='Station',parameters=[
+        panel=dict(name='Overview',title='Pumps',value='Pressure',status='Running',unit='bar',columns=2)
+        batch=dict(name='MeterUnit',owner='Station',screen=panel,parameters=[dict(name='Running',type='BOOL',value=False),
             dict(name='FlowRate',type='REAL',value=2.5),dict(name='Pressure',type='INT',value=10)],
             equipment=[dict(name='PumpA'),dict(name='PumpB',values=dict(Pressure=18))])
         plan=await call('native_object_plan',expected_revision=rev,batch=batch)
         installed=await call('native_object_apply',expected_revision=rev,batch=batch,plan_id=plan['plan_id'])
+        query=dict(owner='Station',screen=panel,instance_ids=[r['id'] for r in installed['instances']])
+        view=await call('native_equipment_screen',expected_revision=installed['revision'],template_id=installed['template']['id'],query=query)
+        screen=view['panel']['screen']['id']
     base=installed['revision']
     devices=installed['instances']
     measures=[dict(label='Volume',unit='m3',op='flow',method='linear',per='hour',max_gap_seconds=60),
@@ -45,6 +49,22 @@ async def run(rev):
         audit=await call('native_report_processing_check',expected_revision=child,report=opened['report'],expected=expected)
         assert audit['passed'],audit
         print('PASS original parameter IDs, four bindings, two integrals, two means, no-op',flush=True)
+        routes=await call('native_screen_bindings',expected_revision=child,screen=screen)
+        spec=dict(expected_revision=child,screen=screen,report=opened['report'])
+        inventory=await call('native_screen_report_check',**spec)
+        print('Screen/report signals',inventory['counts'],flush=True)
+        assert inventory['counts']==dict(displayed=2,not_displayed=2) and inventory['passed'] is None
+        pairs=[]
+        for obj in devices:
+            signal=next(r['id'] for r in obj['parameters'] if r['name']=='Pressure')
+            col=next(c for c in inventory['columns'] if c['signal']==signal)
+            edge=next(r for r in routes['items'] if r.get('signal')==signal and r['direction']=='display')
+            pairs.append(dict(widget=edge['widget'],terminal=edge['terminal'],signal=signal,source=col['source'],column=col['column']))
+        assert (await call('native_screen_report_check',**spec,expected=pairs))['passed']
+        wrong=[dict(pairs[0],widget=pairs[1]['widget'],terminal=pairs[1]['terminal'])]
+        check=await call('native_screen_report_check',**spec,expected=wrong)
+        assert not check['passed'] and check['checked'][0]['issues']==['wrong_display_signal']
+        print('PASS two exact HMI/report Pressure bindings, swapped pump rejected',flush=True)
         undo=dict(expected_revision=child,target_revision=base)
         token=await call('native_restore_plan',**undo)
         assert (await call('native_restore_apply',**undo,plan_id=token['plan_id']))['switched']

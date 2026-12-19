@@ -441,6 +441,58 @@ def archive_coverage_rows(uses,settings):
                 all_inputs_planned=bool(uses) and counts['configured']+counts['enabled_without_template']==len(uses) and len(wanted)==len(configured),
                 scope='Stored reference pins and archive columns only. Some displays need current data only. Verify samples in Runtime.')
 
+class DisplayColumn(w.ColumnBinding):
+    widget:w.Id
+    terminal:w.Id
+
+def compare_display_columns(wires,doc,expected):
+    check(len(expected)<=64 and len({(x.source,x.column,x.widget,x.terminal) for x in expected})==len(expected),
+          'select up to 64 distinct display and column pairs')
+    columns=archive_uses([], [doc])
+    names=Counter((r['source'],r['column']) for r in columns)
+    displays=[r for r in wires if r['direction']=='display']
+    terminal_count=Counter(r['terminal'] for r in displays)
+    inventory=[]
+    for item in columns:
+        matches=[row for row in displays if item['signal'] and row['signal']==item['signal']]
+        state=('ambiguous' if names[(item['source'],item['column'])]!=1 else
+               'unbound' if not item['signal'] else 'not_displayed' if not matches else
+               'ambiguous' if any(terminal_count[r['terminal']]!=1 for r in matches) else 'displayed')
+        inventory.append(dict(item,state=state,connections=[r['id'] for r in matches[:16]],
+                              total_connections=len(matches),more=len(matches)>16))
+    checked=[]
+    for rule in expected:
+        hits=[r for r in columns if (r['source'],r['column'])==(rule.source,rule.column)]
+        pins=[r for r in displays if (r['widget'],r['terminal'])==(rule.widget,rule.terminal)]
+        report_id=hits[0]['signal'] if len(hits)==1 else None
+        screen_id=pins[0]['signal'] if len(pins)==1 else None
+        problems=[]
+        if not hits:problems.append('missing_column')
+        elif len(hits)!=1:problems.append('ambiguous_column')
+        elif not report_id:problems.append('unbound_column')
+        elif report_id!=rule.signal:problems.append('wrong_column_signal')
+        if not pins:problems.append('missing_display')
+        elif len(pins)!=1 or terminal_count[rule.terminal]!=1:problems.append('ambiguous_display')
+        elif screen_id!=rule.signal:problems.append('wrong_display_signal')
+        checked.append(dict(expected=rule.model_dump(),column_signal=report_id,display_signal=screen_id,
+                            issues=problems,passed=not problems))
+    issues=check_wires(wires,[])['issues']
+    return dict(report=doc['report'],columns=inventory,display_count=len(displays),
+                counts=dict(Counter(x['state'] for x in inventory)),checked=checked,screen_issues=issues,
+                passed=all(r['passed'] for r in checked) and not issues if checked else None,
+                scope='Exact stored display and archive-column signal IDs. Commands excluded. Unlisted columns are inventory only. No check of units or actual samples.')
+
+def screen_report(rev,screen,report,expected,read_db):
+    w.unique([screen,report])
+    check(len(expected)<=64,'select up to 64 pairs')
+    with store.editor_lock():
+        h=w.active(rev)
+        with n.scratch(n.directory(rev),h['files']) as job:
+            doc=w.bundle(job,[report])[0]['data']
+            with read_db(next(n.directory(job).glob('*.fdb'))) as q:
+                wires=screen_data(q,screen)
+            return dict(revision=rev,screen=screen,**compare_display_columns(wires,doc,expected))
+
 def archive_paths(uses,settings,sources):
     paths=[]
     valid=[]
