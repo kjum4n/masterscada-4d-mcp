@@ -6,7 +6,7 @@ sys.path[:0]=[str(root/'work/dev8'),str(root/'outputs')]
 import masterscada_mcp as ms
 import client
 s=ms.store
-async def observe_archive(source,counter,devices,batch,control,raw_signal,origins):
+async def observe_archive(source,counter,devices,batch,control,raw_signal,origins,fragment=None):
     if os.getenv('MS4D_TRUSTED_TEST_HOST')!='1':raise RuntimeError('Trusted host opt-in required')
     from concurrent.futures import ThreadPoolExecutor
     import runtime_online as api
@@ -18,6 +18,10 @@ async def observe_archive(source,counter,devices,batch,control,raw_signal,origin
                 outputs.append([field['id'],obj['name']+field['name'],field['type']])
         aliases={k:[i,t] for i,k,t in outputs}
         locations={o['name']+f['name']:[o['id'],f['name']] for o in devices for f in o['parameters']}
+        if fragment is not None:
+            assert locations==fragment['instance_archives']
+            assert all(aliases[k]==v for k,v in fragment['tags'].items())
+            locations=fragment['instance_archives']
         version=json.loads((folder/'cfg/ProjInfo.json').read_bytes())['VersionEditsInfo']['ProjectVersion']
         os.environ['MS4D_DIAGNOSTIC_PROFILE']=json.dumps(dict(url=api.URL,project_id=s.DEMO_GUID,
             version=str(version),tags=aliases,instance_archives=locations))
@@ -94,6 +98,9 @@ async def observe_archive(source,counter,devices,batch,control,raw_signal,origin
                         assert data[:len(histories[alias])]==histories[alias]
                     return dict(verified=True)
                 assert ms.design.p.archive_read(s.local(folder/'bench'/'data.db'),verify_stored)['verified']
+                archives=source.parents[2]/'archives'
+                archives.mkdir(exist_ok=True)
+                shutil.copyfile(s.local(folder/'bench'/'data.db'),archives/'station.db')
                 print('PASS closed database matches all four live history prefixes, stopped without tag writes',flush=True)
 
 async def run(rev,archive,lab,signals):
@@ -218,7 +225,17 @@ async def run(rev,archive,lab,signals):
             assert restored['passed']
             print('PASS original report bindings restored',flush=True)
         elif '--runtime' in sys.argv:
-            await observe_archive(lab/'native'/child/'Examples',counter,devices,batch,signals['Level'],signals['Raw'],origins)
+            query=dict(expected_revision=child,template_id=template_id,ids=ids,instances=[o['id'] for o in devices])
+            mapping=await call('native_instance_archive_map',**query)
+            assert mapping['all_selected'] and not mapping['checked_catalog']
+            assert sorted(x['id'] for x in mapping['runtime_batches'][0]['expected'])==sorted(saved['parameters'])
+            print('PASS prepared profile for four report inputs',flush=True)
+            await observe_archive(lab/'native'/child/'Examples',counter,devices,batch,signals['Level'],signals['Raw'],
+                                  origins,mapping['profile_fragment'])
+            matched=await call('native_instance_archive_map',**query,archive='station')
+            assert matched['checked_catalog'] and matched['profile_fragment']==mapping['profile_fragment']
+            assert matched['all_selected'] and len({x['archive_id'] for x in matched['bindings']})==4
+            print('PASS four unique archive keys confirmed using a closed copy',flush=True)
         undo=dict(expected_revision=child,target_revision=base)
         token=await call('native_restore_plan',**undo)
         assert (await call('native_restore_apply',**undo,plan_id=token['plan_id']))['switched']

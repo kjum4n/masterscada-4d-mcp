@@ -737,6 +737,74 @@ def instance_feeds(rev,template,feeds,plan_id=None):
                         links=result['rows'],verified=True,added=sum(r['added'] for r in result['rows']),
                         scope='Direct local ReadValue links only. No check of indirect dependencies inside program code.')
 
+def map_fields(rows,owners,fields,archive_rows=None):
+    from collections import Counter
+    chosen=[r for r in rows if r['parent'] in owners]
+    check(1<=len(chosen)<=32 and len(chosen)==len(owners)*len(fields) and
+          len({r['id'] for r in chosen})==len(chosen),'select 1..32 direct instance fields')
+    indexed={(r['parent'],r['name']):r for r in chosen}
+    check(len(indexed)==len(chosen) and {(o,k) for o in owners for k in fields}==set(indexed),'instance field mismatch')
+    ordered=[indexed[o,k] for o in owners for k in fields]
+    names=[r['owner_name']+r['name'] for r in ordered]
+    counts=Counter(x.casefold() for x in names)
+    tags={}
+    paths={}
+    inputs=[]
+    review=[]
+    for r,name in zip(ordered,names):
+        alias=name if re.fullmatch('[A-Za-z][A-Za-z0-9_]{0,47}',name) and counts[name.casefold()]==1 else 'Field'+str(r['id'])
+        if alias.casefold() in {k.casefold() for k in tags}:alias='Id'+str(r['id'])
+        check(alias.casefold() not in {k.casefold() for k in tags},'generated alias collision')
+        key=(r['parent'],r['name'])
+        state='candidate'
+        archive_id=None
+        if not r['enabled']:state='disabled'
+        elif not re.fullmatch(r'[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё_0-9]{0,63}',r['name']):state='unsupported_path'
+        elif archive_rows is not None:
+            matches=archive_rows.get(key,[])
+            if len(matches)==0:state='not_found'
+            elif len(matches)>1:state='ambiguous'
+            else:
+                archive_id=matches[0]
+                state='matched'
+        approved=state in ('candidate','matched')
+        if approved:
+            tags[alias]=[r['id'],r['type']]
+            paths[alias]=list(key)
+            inputs.append(dict(id=r['id'],type=r['type']))
+        review.append(dict(instance=r['parent'],owner=r['owner_name'],field=r['name'],parameter=r['id'],type=r['type'],
+                           alias=alias if approved else None,state=state,archive_id=archive_id))
+    return dict(bindings=review,all_selected=len(ordered)==len(inputs),checked_catalog=archive_rows is not None,
+                profile_fragment=dict(tags=tags,instance_archives=paths),
+                runtime_batches=[dict(expected=inputs[i:i+6]) for i in range(0,len(inputs),6)],
+                scope='Direct instance fields. Check exact paths in GetVariableInfo. Matching archive keys do not prove revision identity, units or samples. No profile changes.')
+
+def instance_map(rev,template,ids,instances,archive=None):
+    w.unique(instances,32)
+    w.unique(ids,16)
+    check(len(ids)*len(instances)<=32,'select up to 32 instance fields')
+    snapshot=template_archives(rev,template,ids=ids)
+    fields=[r['name'] for r in snapshot['parameters']]
+    rows=snapshot['instance_parameters']
+    records=None
+    checksum=None
+    if archive is not None:
+        def match(db):
+            check(any(x[1].lower()=='path' for x in db.execute('pragma table_info(items)')),'archive lacks field paths')
+            matched={}
+            for owner in instances:
+                for field in fields:
+                    found=db.execute('select id from items where itemid=? and path=? collate binary limit 2',(owner,field))
+                    matched[owner,field]=[row[0] for row in found]
+            return dict(matches=matched)
+        with store.editor_lock():
+            current=w.info(w.active(rev))['project_guid']
+            saved=p.archive_read(p.archive_file(archive),match)
+            check(str(saved['project_guid']).lower()==current.lower(),'different archive project')
+            records=saved['matches']
+            checksum=saved['archive_sha256']
+    return dict(revision=rev,template_id=template,archive_sha256=checksum,**map_fields(rows,instances,fields,records))
+
 def template_archive_rows(request,rows,info):
     params={x['id']:x for x in info['template']['parameters']}
     instances=info['instances']
@@ -787,6 +855,8 @@ def template_archives(rev,template,ids=None,targets=None,plan_id=None):
             publish=bool(changes and plan_id is not None)
             if publish:n.publish(job,h['rows'],rev,design_summary=summarize(changes))
             signals=[dict({k:v for k,v in row.items() if k!='links'},tracked_links=len(row['links'])) for row in result['after']]
+            labels={item['id']:item['name'] for item in info['instances']}
+            for field in signals[len(ids):]:field['owner_name']=labels[field['parent']]
             return dict(revision=job if publish else rev,parent_revision=rev,saved=publish,plan_id=token,verified=True,
                         template_id=template,parameters=signals[:len(ids)],instance_parameters=signals[len(ids):],
                         changes=changes,instances=len(info['instances']),
