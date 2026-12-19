@@ -355,6 +355,20 @@ def screen_data(q,screen):
             j=parent
         if not i:return None
         return dict(id=i,widget=widget if j==screen else None,name=label,property=prop)
+    def origin(i):
+        route=[]
+        visited=set()
+        while i and i not in visited and len(visited)<32:
+            visited.add(i)
+            item=node(i)
+            if not item:break
+            kind,name,ref,parent=item
+            if kind in ('MasterSCADA.ObjectInstance','MasterSCADA.Object'):
+                return dict(owner=i,owner_name=name or ref,signal_path=route[::-1])
+            if not (name or ref) or max(len(name or ''),len(ref or ''))>=160:break
+            route.append(dict(type=kind,name=name or ref))
+            i=parent
+        return dict(owner=None,owner_name=None,signal_path=[])
     result=[]
     counts=Counter(i for i,a,b in links)
     for cid,src,dst in links:
@@ -365,7 +379,7 @@ def screen_data(q,screen):
             if bool(a['widget'])!=bool(b['widget']):
                 pin,signal,direction=(a,b,'command') if a['widget'] else (b,a,'display')
                 row.update(widget=pin['widget'],name=pin['name'],property=pin['property'],terminal=pin['id'],
-                           signal=signal['id'],signal_name=signal['property'],direction=direction)
+                           signal=signal['id'],signal_name=signal['property'],direction=direction,**origin(signal['id']))
             else:row['direction']='internal' if a['widget'] else 'other'
         result.append(row)
     return result
@@ -444,3 +458,60 @@ def archive_coverage(rev,screens,reports,read_db):
                       inspectable==[x['id'] for x in result['after']],'unexpected archive selection')
                 settings={x['id']:{k:v for k,v in x.items() if k!='links'} for x in result['after']}
             return dict(revision=rev,**archive_coverage_rows(uses,settings))
+
+class WidgetPair(p.Strict):
+    template:w.Id
+    candidate:w.Id
+
+def compare_routes(source,target,template_owner,candidate_owner,pairs):
+    check(1<=len(pairs)<=32 and len({x.template for x in pairs})==len(pairs)==len({x.candidate for x in pairs}),
+          'select distinct widget pairs')
+    check(template_owner!=candidate_owner,'select different equipment owners')
+    issues=[]
+    checked=0
+    def group(rows,widget):
+        result={}
+        for row in rows:
+            if row.get('widget')==widget and row['direction'] in ('command','display'):
+                result.setdefault((row['direction'],row.get('property') or ''),[]).append(row)
+        return result
+    for n,pair in enumerate(pairs):
+        left=group(source,pair.template)
+        right=group(target,pair.candidate)
+        if not left and not right:issues.append(dict(pair=n,code='no_routes'))
+        for key in sorted(left.keys()|right.keys()):
+            a,b=left.get(key,[]),right.get(key,[])
+            issue=dict(pair=n,direction=key[0],property=key[1])
+            if not a:reason='extra_route'
+            elif not b:reason='missing_route'
+            elif len(a)!=1 or len(b)!=1 or not key[1]:reason='ambiguous'
+            else:
+                x,y=a[0],b[0]
+                issue.update(template_signal=x['signal'],candidate_signal=y['signal'],
+                             template_owner=x['owner'],candidate_owner=y['owner'],
+                             template_path=x['signal_path'],candidate_path=y['signal_path'])
+                if not x['signal_path'] or not y['signal_path']:reason='unknown_path'
+                elif x['owner']!=template_owner:reason='wrong_template_owner'
+                elif y['owner']!=candidate_owner:reason='wrong_candidate_owner'
+                elif x['signal_path']!=y['signal_path']:reason='wrong_path'
+                else:
+                    checked+=1
+                    continue
+            issues.append(dict(issue,code=reason))
+    return dict(pairs=len(pairs),matched=checked,passed=bool(checked and not issues),issues=issues[:48],
+                issue_count=len(issues),truncated=len(issues)>48,
+                scope='Direct paired command/display routes only. Compares nearest equipment owner and relative typed names.')
+
+def screen_template(rev,screen,template_owner,candidate_owner,pairs,target_screen,read_db):
+    w.unique([template_owner,candidate_owner])
+    w.unique([screen])
+    if target_screen is not None:w.unique([target_screen])
+    check(1<=len(pairs)<=32,'select 1..32 widget pairs')
+    with store.editor_lock():
+        h=w.active(rev)
+        with n.scratch(n.directory(rev),h['files']) as job:
+            with read_db(next(n.directory(job).glob('*.fdb'))) as q:
+                source=screen_data(q,screen)
+                target=source if target_screen in (None,screen) else screen_data(q,target_screen)
+    return dict(revision=rev,screen=screen,target_screen=target_screen or screen,
+                **compare_routes(source,target,template_owner,candidate_owner,pairs))

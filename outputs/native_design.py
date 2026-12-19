@@ -464,7 +464,7 @@ def summarize(changes):
     for x in changes:
         kind=x['kind']
         key=x['field']
-        check(key in RULES[kind] or (kind=='alarm' and key=='create') or (kind=='archive' and key in ('enabled','template')) or (kind=='pen' and key in ('append','remove')),'unknown summary field')
+        check(key in RULES[kind] or (kind=='graphic' and key=='display_source') or (kind=='alarm' and key=='create') or (kind=='archive' and key in ('enabled','template')) or (kind=='pen' and key in ('append','remove')),'unknown summary field')
         group=fields.setdefault(kind,{})
         group[key]=group.get(key,0)+1
     return dict(utc=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
@@ -484,7 +484,7 @@ def journal_entry(h):
     for name,group in s['fields'].items():
         check(name in RULES and type(group)==dict and group,'invalid summary kind')
         for field,count in group.items():
-            check((field in RULES[name] or (name=='alarm' and field=='create') or (name=='archive' and field in ('enabled','template')) or (name=='pen' and field in ('append','remove'))) and type(count)==int and 1<=count<=s['objects'],'invalid summary count')
+            check((field in RULES[name] or (name=='graphic' and field=='display_source') or (name=='alarm' and field=='create') or (name=='archive' and field in ('enabled','template')) or (name=='pen' and field in ('append','remove'))) and type(count)==int and 1<=count<=s['objects'],'invalid summary count')
             total+=count
     check(s['objects']<=total<=s['objects']*20,'invalid summary total')
     return dict(out,recorded=True,utc=stamp.strftime('%Y-%m-%dT%H:%M:%SZ'),objects=s['objects'],changes=total,fields=s['fields'])
@@ -611,3 +611,71 @@ def alarms(rev,ids=None,definitions=None,plan_id=None):
                 n.publish(job,head['rows'],rev,design_summary=summary)
             return dict(revision=job if saved else rev,parent_revision=rev,plan_id=token,
                         results=results,created_count=len(created),saved=saved,verified=True)
+
+class DisplayPatch(p.Strict):
+    terminal:w.Id
+    current_signal:w.Id
+    signal:w.Id
+
+def display_plan(before,patches):
+    from collections import Counter
+    check(1<=len(patches)<=24 and len({x.terminal for x in patches})==len(patches),'select 1..24 distinct display inputs')
+    inputs={}
+    for x in patches:
+        matches=[a for a in before if a.get('terminal')==x.terminal]
+        check(len(matches)==1 and matches[0]['direction']=='display' and
+              matches[0]['property'] in ('Designer.Font.Text','Designer.Layer.IsVisible'),'simple display input required')
+        row=matches[0]
+        check(row['signal']==x.current_signal,'unexpected display source')
+        inputs[x.terminal]=row
+    def group(x,signal):return inputs[x.terminal]['property'],signal
+    check(Counter(group(x,x.current_signal) for x in patches)==Counter(group(x,x.signal) for x in patches),
+          'permutation of display sources required per property')
+    return [dict(widget=inputs[x.terminal]['widget'],name=inputs[x.terminal]['name'],
+                 property=inputs[x.terminal]['property'],**x.model_dump()) for x in patches]
+
+def verify_display_graph(before,after,changes):
+    target={x['terminal']:x['signal'] for x in changes if x['signal']!=x['current_signal']}
+    def graph(rows,original):
+        result=[]
+        for row in rows:
+            item=dict(row)
+            if row.get('terminal') in target and row['direction']=='display':
+                item.pop('id')
+                item.pop('signal_name')
+                for key in ('owner','owner_name','signal_path'):item.pop(key,None)
+                if original:item['source']=item['signal']=target[row['terminal']]
+            result.append(json.dumps(item,sort_keys=True))
+        return sorted(result)
+    check(graph(before,True)==graph(after,False),'unexpected connection changes')
+
+def display_swap(rev,screen,patches,read_db,plan_id=None):
+    if __package__:from .native_inspect import screen_data
+    else:from native_inspect import screen_data
+    w.unique([screen])
+    w.unique([x.terminal for x in patches],24)
+    with store.editor_lock():
+        head=w.active(rev)
+        request=dict(screen=screen,patches=[x.model_dump() for x in patches])
+        token=m.signature([store.VERSION,'display-swap',rev,head['files'],request])
+        if plan_id is not None:check(token==plan_id,'display plan mismatch')
+        with n.scratch(n.directory(rev),head['files']) as job:
+            def read():
+                with read_db(next(n.directory(job).glob('*.fdb'))) as q:return screen_data(q,screen)
+            def invoke(verify):return store.invoke(job,'native',dict(job=job,displays=dict(request,verify=verify)))
+            before=read()
+            changes=display_plan(before,patches)
+            result=invoke(False)
+            check(len(result)==len(changes) and all(all(item[k]==row[k] for k in ('widget','terminal','property','signal'))
+                  for item,row in zip(result,changes)),'editor display mismatch')
+            modifications=[dict(id=x['widget'],kind='graphic',field='display_source') for x in changes
+                           if x['current_signal']!=x['signal']]
+            if modifications:check(result==invoke(True),'display reopen mismatch')
+            verify_display_graph(before,read(),changes)
+            saved=bool(plan_id is not None and modifications)
+            if saved:
+                grouped={change['id']:change for change in modifications}
+                n.publish(job,head['rows'],rev,design_summary=summarize(list(grouped.values())))
+            return dict(revision=job if saved else rev,parent_revision=rev,plan_id=token,screen=screen,
+                        changes=changes,changed_count=len(modifications),saved=saved,verified=True,
+                        commands_preserved=sum(x['direction']=='command' for x in before))

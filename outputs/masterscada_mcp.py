@@ -1614,5 +1614,20 @@ def runtime_archive_totals(tags:list[str],seconds:StrictInt=60,max_gap_ms:Strict
     """Summarize up to six approved archives for 1..300 seconds. Time means, optional integration of hourly rates, BOOL on/off times and excluded spans. No extrapolation beyond samples."""
     return online.archive_totals(tags,seconds,max_gap_ms,rates_per_hour or [])
 
+@server.tool(annotations=READ_ONLY)
+def native_display_swap_plan(expected_revision:str,screen:StrictInt,patches:list[design.DisplayPatch])->dict:
+    """Preview a permutation of up to 24 existing visibility or text sources within one offline screen. Verify editor reopen and unaffected connections."""
+    return design.display_swap(expected_revision,screen,patches,read_db)
+
+@server.tool()
+def native_display_swap_apply(expected_revision:str,screen:StrictInt,patches:list[design.DisplayPatch],plan_id:str)->dict:
+    """Apply a reviewed display-only permutation to a new offline revision. Never changes button commands or deploys a project."""
+    return design.display_swap(expected_revision,screen,patches,read_db,plan_id)
+
+@server.tool(annotations=READ_ONLY)
+def native_screen_template_check(expected_revision:str,screen:StrictInt,template_owner:StrictInt,candidate_owner:StrictInt,pairs:list[inspect_native.WidgetPair],target_screen:StrictInt|None=None)->dict:
+    """Compare 1..32 pairs of repeated equipment widgets on one or two offline screens. Check both owners, relative signal paths, commands and display properties."""
+    return inspect_native.screen_template(expected_revision,screen,template_owner,candidate_owner,pairs,target_screen,read_db)
+
 if __name__=="__main__":
     report_clock.serve(server)

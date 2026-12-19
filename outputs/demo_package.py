@@ -1,5 +1,5 @@
 """Release constants shared by the stdlib preflight and the MCP server."""
-VERSION='0.47.0'
+VERSION='0.48.0'
 PACKAGES={'mcp':'2.3.0','fdb':'2.0.4','msgpack':'1.2.4','pydantic':None}
 FIREBIRD_SHA256='29f7466e7fc4fb31fefae8029639d8614e4bf0daf45219efea683d596523e946'
 SPECS={
