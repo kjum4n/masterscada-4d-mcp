@@ -1480,6 +1480,8 @@ def native_pen_resize_apply(expected_revision:str,change:pen_preview.Resize,plan
     """Repeat the verified size change and publish a local revision only after confirming every adjacent pen and tracked binding. No deployment."""
     return pen_preview.resize(expected_revision,change,plan_id)
 
+if __package__:from . import modbus_map
+else:import modbus_map
 if __package__:from . import runtime_online as online
 else:import runtime_online as online
 
@@ -1688,6 +1690,27 @@ def runtime_scale_check(expected:dict[str,online.ScaleExpectation],seconds:Stric
 def native_analog_template_preview(expected_revision:str,source:StrictInt,targets:list[StrictInt],fields:list[design.LimitName])->dict:
     """Prepare selected threshold values from one fixed analog scale for 1..31 matching attributes. Check units, ranges and enabled fields. Pass plan_arguments to native_analog_scale_plan."""
     return design.analog_template(expected_revision,source,targets,fields)
+
+@server.tool(annotations=READ_ONLY)
+def modbus_map_check(rows:list[modbus_map.Channel],align32:StrictBool=False)->dict:
+    """Check up to 512 rows of one supplied Modbus module for address overflow, overlap and optional even offsets of 32-bit values. Offline only, no device or project access."""
+    return modbus_map.audit(rows,align32)
+
+@server.tool(annotations=READ_ONLY)
+def modbus_readdress_preview(rows:list[modbus_map.Channel],selected:list[str],mode:Literal['add','pack','stride'],
+                            start:StrictInt|str|None=None,step:StrictInt|None=None,delta:StrictInt|None=None,align32:StrictBool=False)->dict:
+    """Preview address shifts, fixed stride or type-based packing in selection order. Check collisions with all supplied rows. No network, project changes or device operations."""
+    return modbus_map.move(rows,selected,mode,start,step,delta,align32)
+
+@server.tool(annotations=READ_ONLY)
+def modbus_table_review(text:str,align32:StrictBool=False)->dict:
+    """Validate up to 512 pasted TSV rows from one module with Russian or normalized headers. Extract only name, region, offset and device type. No file or network access."""
+    return modbus_map.table_review(text,align32)
+
+@server.tool(annotations=READ_ONLY)
+def modbus_map_compare(before:list[modbus_map.Channel],after:list[modbus_map.Channel],align32:StrictBool=False)->dict:
+    """Compare two offline module maps by channel name. List new, missing or changed offsets and types and report overlaps in the result. No project or hardware changes."""
+    return modbus_map.compare_maps(before,after,align32)
 
 if __name__=="__main__":
     report_clock.serve(server)

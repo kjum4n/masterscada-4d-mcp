@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 SUITES = ('readers', 'store', 'check_unit', 'commit_unit', 'diff_unit', 'doctor_unit',
           'export_unit', 'graph_unit', 'lint_unit', 'preview_unit', 'scenario_unit',
-          'screen_unit', 'smoke_unit', 'validate_unit','simulation_unit','st_unit','diagram_unit','blocks_unit','native_unit','topology_unit','advanced_unit','logic_unit','existing_unit','assets_unit','equipment_unit','reports_unit','periods_unit','matrix_unit','existing_reports_unit','workspace_unit','design_unit','pens_unit','pen_preview_unit','online_unit','source_unit','pages_unit','transfer_unit','routes_unit','replay_unit','multitrend_unit','eventlog_unit','signal_archives_unit','alarm_input_unit','alarm_summary_unit','event_context_unit','totals_unit','display_unit','widget_pair_unit','report_wires_unit','alignment_unit','excursions_unit','task_statistics_unit','scale_unit','analog_unit','scale_check_unit','scale_template_unit')
+          'screen_unit', 'smoke_unit', 'validate_unit','simulation_unit','st_unit','diagram_unit','blocks_unit','native_unit','topology_unit','advanced_unit','logic_unit','existing_unit','assets_unit','equipment_unit','reports_unit','periods_unit','matrix_unit','existing_reports_unit','workspace_unit','design_unit','pens_unit','pen_preview_unit','online_unit','source_unit','pages_unit','transfer_unit','routes_unit','replay_unit','multitrend_unit','eventlog_unit','signal_archives_unit','alarm_input_unit','alarm_summary_unit','event_context_unit','totals_unit','display_unit','widget_pair_unit','report_wires_unit','alignment_unit','excursions_unit','task_statistics_unit','scale_unit','analog_unit','scale_check_unit','scale_template_unit','modbus_map_unit','modbus_table_unit')
 
 
 def main():
