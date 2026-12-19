@@ -36,7 +36,7 @@ RULES={
                 autoscroll='bool',show_list='bool',show_tree='bool',show_scrollbar='bool',show_selection='bool'),
  'alarm':dict(message='plain',severity=(1,10)),
  'limits':{},
- 'archive':dict(deadband=(0,1e10),percent='bool',min_ms=(0,86400000),max_ms=(1,86400000),on_change='bool',on_shutdown='bool',all_samples='bool'),
+ 'archive':dict(deadband=(0,1e10),percent='bool',min_ms=(0,86400000),max_ms=(0,86400000),on_change='bool',on_shutdown='bool',all_samples='bool'),
  'storage':dict(autosave='bool',autosave_ms=(1000,86400000)),
  'channel':{**{k:(-1e10,1e10) for k in SCALE},'scaling':'bool','node_id':'node_id','oid':'oid'},
  'pen':dict(min_y=(-1e10,1e10),max_y=(-1e10,1e10),label='plain',unit='plain',format='format',ticks_y=(2,100),thickness=(0.25,20),point_size=(0,40),autoscale='bool',visible='bool',constant='bool',show_axis='bool',group='plain',color='color',source_id=(1,2**63-1)),
@@ -92,7 +92,8 @@ def audit(items,rows):
         if row['kind']=='pen' and 'min_y' in new and 'max_y' in new and (not new.get('autoscale') or set(fields)&{'min_y','max_y'}):
             check(new['min_y']<new['max_y'],'invalid pen range')
         if row['kind']=='archive':
-            check(new['min_ms']<=new['max_ms'] and new['max_ms']>0,'check archive interval order')
+            check(new['max_ms']==0 or new['min_ms']<=new['max_ms'],'check archive interval order')
+            check(new['max_ms']>0 or new.get('on_change') or new.get('all_samples'),'select change or all samples without periodic writes')
             check(not new['percent'] or new['deadband']<=100,'deadband percent')
         changes.extend(dict(id=row['id'],kind=row['kind'],field=k,before=old[k],after=v) for k,v in fields.items() if old[k]!=v)
     return changes
@@ -602,7 +603,7 @@ def journal(rev,limit=12):
 class ArchivePreset(p.Strict):
     name:str=Field(min_length=1,max_length=48)
     min_ms:StrictInt=Field(default=1000,ge=0,le=86400000)
-    max_ms:StrictInt=Field(default=60000,ge=1,le=86400000)
+    max_ms:StrictInt=Field(default=60000,ge=0,le=86400000,description='Zero disables forced periodic samples. Enable on_change or all_samples in that case.')
     on_change:StrictBool=True
     deadband:StrictInt|StrictFloat=0
     percent:StrictBool=False
@@ -613,7 +614,8 @@ def preset_request(preset):
     name=preset.name
     check((name[0].isalpha() or name[0]=='_') and name==name.strip() and
           all(c.isalpha() or c.isdecimal() or c in '_ -' for c in name),'invalid archive template name')
-    check(preset.min_ms<=preset.max_ms,'archive period order')
+    check(preset.max_ms==0 or preset.min_ms<=preset.max_ms,'archive period order')
+    check(preset.max_ms>0 or preset.on_change or preset.all_samples,'select change or all samples without periodic writes')
     check(not preset.percent or preset.deadband<=100,'deadband percentage')
     fields=preset.model_dump(exclude={'name'})
     validate(Batch(items=[Edit(id=1,kind='archive',fields=fields)]))
@@ -647,6 +649,8 @@ def archive_preset(rev,preset,plan_id=None):
                 n.publish(job,h['rows'],rev,design_summary=summary)
             return dict(revision=job if publish else rev,parent_revision=rev,plan_id=token,verified=True,saved=publish,
                         action='create' if created else 'unchanged',template=detail([row])[0],
+                        periodic_enabled=preset.max_ms>0,
+                        change_only=not preset.max_ms and preset.on_change and not preset.all_samples,
                         scope='Local archive template only. No signals assigned. Use the saved ID for bindings.')
 
 class ArchiveTarget(p.Strict):
@@ -793,20 +797,27 @@ def field_evidence(db,key,window,budget):
     rows=db.execute("""select source_time,status_code,value from data_raw
         where archive_itemid=? and layer=0 and source_time>=? and source_time<?
         order by source_time limit ?""",(key,start,stop,budget[0]+1))
-    count=bad=duplicates=unique=0
-    first=last=previous=None
+    from itertools import groupby
+    count=bad=duplicates=unique=shutdowns=0
+    first=last=last_shutdown=None
     widest=0
-    for t,status,value in rows:
-        budget[0]-=1
-        check(budget[0]>=0,'audit exceeds 500000 samples')
+    for t,samples in groupby(rows,key=lambda row:row[0]):
         check(type(t) is int and start<=t<stop,'invalid archive timestamp')
-        count+=1
-        duplicates+=int(t==previous)
-        previous=t
-        if type(status) is not int or status!=0 or type(value) not in (float,int) or not isfinite(value):
-            bad+=1
-            continue
-        if t==last:continue
+        n=0
+        usable=False
+        for _,status,value in samples:
+            budget[0]-=1
+            check(budget[0]>=0,'audit exceeds 500000 samples')
+            count+=1
+            n+=1
+            if type(status) is int and status==0x00A80000:
+                shutdowns+=1
+                last_shutdown=(t-origin)//10000
+            elif type(status) is not int or status!=0 or type(value) not in (float,int) or not isfinite(value):
+                bad+=1
+            else:usable=True
+        duplicates+=n-1
+        if n!=1 or not usable:continue
         if first is None:first=t
         else:widest=max(widest,t-last)
         last=t
@@ -818,14 +829,36 @@ def field_evidence(db,key,window,budget):
     issues=[]
     if unique<window.min_good:issues.append('insufficient_good')
     if bad:issues.append('invalid_samples')
+    if shutdowns:issues.append('shutdown_marker')
     if duplicates:issues.append('duplicate_timestamps')
     if skipped:issues.append('skipped_regions')
     if window.max_gap_ms is not None and gaps and any(v is not None and v>window.max_gap_ms for v in gaps.values()):
         issues.append('gap_over_limit')
     return dict(records=count,unique_good=unique,invalid=bad,duplicates=duplicates,skipped=skipped,
+                shutdown_markers=shutdowns,last_shutdown_ms=last_shutdown,
                 first_ms=None if first is None else (first-origin)//10000,
                 last_ms=None if last is None else (last-origin)//10000,
                 gaps_ms=gaps,issues=issues,passed=not issues)
+
+def archive_signals(archive,archive_sha256,ids,audit):
+    check(1<=len(ids)<=32 and len(set(ids))==len(ids) and all(0<i<2**63 for i in ids),'select 1..32 distinct archive IDs')
+    check(0<=audit.end_ms-audit.start_ms<2678400000,'up to 31 days inclusive')
+    def read(db):
+        has_path=any(c[1].lower()=='path' for c in db.execute('pragma table_info(items)'))
+        column='substr(path,1,180)' if has_path else 'null'
+        signals=[]
+        budget=[500000]
+        for key in ids:
+            meta=db.execute('select itemid,substr(name,1,180),'+column+' from items where id=? limit 2',(key,)).fetchall()
+            check(len(meta)==1 and type(meta[0][0]) is int,'unknown or ambiguous archive ID')
+            owner,name,path=meta[0]
+            check(all(v is None or type(v) is str for v in (name,path)),'invalid archive label')
+            signals.append(dict(archive_id=key,parameter=owner,name=name,field_path=path,
+                                **field_evidence(db,key,audit,budget)))
+        return dict(signals=signals,passed=all(r['passed'] for r in signals),audit=audit.model_dump())
+    result=p.archive_read(p.archive_file(archive),read)
+    check(result['archive_sha256']==archive_sha256,'archive changed')
+    return result
 
 def instance_map(rev,template,ids,instances,archive=None,audit=None):
     if audit is not None:

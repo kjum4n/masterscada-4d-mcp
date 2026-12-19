@@ -816,10 +816,13 @@ def check_points(points,start,end,minimum,max_gap_ms):
     if not points:issues.append('empty_window')
     if any(n>1 for n in times.values()):issues.append('duplicate_timestamp')
     if any(p['value'] is None for p in points):issues.append('null_value')
-    if any(p['quality']!='good' for p in points):issues.append('unconfirmed_quality')
+    stops=[p['source_ms'] for p in points if p.get('quality_code')==0x00A80000]
+    if stops:issues.append('shutdown_marker')
+    if any(p['quality']!='good' and p.get('quality_code')!=0x00A80000 for p in points):issues.append('unconfirmed_quality')
     if len(good)<minimum:issues.append('insufficient_good_samples')
     if max_gap_ms is not None and gap>max_gap_ms:issues.append('gap_over_limit')
     return dict(records=len(points),unique_good=len(good),largest_gap_ms=gap,issues=issues,
+                shutdown_markers=len(stops),last_shutdown_ms=max(stops,default=None),
                 passed=not issues,latest_good_utc=instant(max(good)) if good else None)
 
 def archive_check(expected,seconds,minimum,max_gap_ms,end_ms=None):

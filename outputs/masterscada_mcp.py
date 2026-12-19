@@ -1765,7 +1765,7 @@ native_screen_report_check native_screen_bindings native_screen_template_check n
 native_library native_library_browse native_programs native_signal_archives native_archive_coverage""".split(),
     'reports':_COMMON_OFFLINE+"""demo_rollback demo_report_preview demo_report_list demo_report_read demo_report_plan demo_report_apply demo_report_pdf
 native_screen_report_check native_screen_bindings native_report_read native_report_template native_report_edit_plan native_report_edit_apply native_report_catalog native_report_sources
-native_period_plan native_period_apply native_period_read archive_items archive_period archive_export
+native_period_plan native_period_apply native_period_read archive_items archive_signal_review archive_period archive_export
 native_matrix_plan native_matrix_apply native_matrix_read archive_matrix archive_instance_matrix archive_matrix_export
 native_report_compare native_report_batch_plan native_report_batch_apply native_report_audit native_report_replace_preview
 native_report_reference_check native_report_template_preview native_report_binding_check native_report_rewire_plan native_report_rewire_apply
@@ -2040,7 +2040,7 @@ def runtime_archive_paths(paths:list[online.ArchivePath],seconds:StrictInt=60,mi
 
 @server.tool(annotations=READ_ONLY)
 def native_archive_template_plan(expected_revision:str,preset:design.ArchivePreset)->dict:
-    """Preview a named archive template in the local project library with explicit timing and deadband settings. Existing names require identical settings."""
+    """Preview a named archive template in the local project library with explicit timing and deadband settings. Set max_ms=0 with on_change=true and all_samples=false to disable forced periodic recording. Existing names require identical settings."""
     return design.archive_preset(expected_revision,preset)
 
 @server.tool()
@@ -2080,6 +2080,11 @@ def runtime_quality_review(tags:list[str],seconds:StrictInt=2,stale_ms:StrictInt
 def archive_instance_matrix(archive:str,archive_sha256:str,table:matrix.InstanceTable,period:periods.Period)->dict:
     """Read a pinned closed archive. Resolve unique instance_id and exact field pairs for a shift, day or month. Pass form and report_id to archive_matrix_export. Labels and units are supplied by the caller."""
     return matrix.instance_pivot(archive,archive_sha256,table,period)
+
+@server.tool(annotations=READ_ONLY)
+def archive_signal_review(archive:str,archive_sha256:str,archive_ids:list[StrictInt],audit:design.InstanceWindow)->dict:
+    """Audit 1..32 archive IDs from archive_items on a pinned closed copy. Inclusive UTC millisecond bounds up to 31 days. Distinguish shutdown markers from invalid data and exclude duplicate timestamps."""
+    return design.archive_signals(archive,archive_sha256,archive_ids,audit)
 
 if __name__=="__main__":
     main()

@@ -25,6 +25,9 @@ assert check([pt(2000),pt(2000)])['unique_good']==0
 assert not check([pt(1000),pt(2000,'unknown'),pt(4000)])['passed']
 assert not check([pt(2000,v=None)])['passed'] and check([pt(2000,v=False)])['passed']
 assert not check([])['passed']
+marker=check([pt(2000),dict(pt(3000,'nonzero'),quality_code=0x00A80000)])
+assert marker['shutdown_markers']==1 and marker['last_shutdown_ms']==3000 and marker['unique_good']==1
+assert not marker['passed'] and marker['issues']==['shutdown_marker']
 real=a.ArchiveInput(id=1,type='REAL')
 wrong=a.ArchiveInput(id=1,type='BOOL')
 with patch.object(a,'profile',return_value=dict(tags={'A':[1,'REAL']})),patch.object(a,'observe',side_effect=AssertionError):

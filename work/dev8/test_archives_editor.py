@@ -14,12 +14,15 @@ async def run(rev,ids,template,screen,trend):
         if '--preset' in sys.argv:
             preset=dict(name='Bench readings',deadband=0.25,percent=False,min_ms=500,max_ms=2000,
                         on_change=True,on_shutdown=True,all_samples=False)
+            if '--changes' in sys.argv:preset.update(max_ms=0)
             options=dict(expected_revision=rev,preset=preset)
             preview=await call('native_archive_template_plan',**options)
             assert preview['action']=='create' and not preview['saved']
             await call('native_archive_template_apply',**options,plan_id='incorrect',error='plan mismatch')
             saved=await call('native_archive_template_apply',**options,plan_id=preview['plan_id'])
             assert saved['saved'] and saved['verified']
+            assert saved['periodic_enabled']==('--changes' not in sys.argv)
+            assert saved['change_only']==('--changes' in sys.argv)
             rev=saved['revision']
             template=saved['template']['id']
             assert template!=original_template and not saved['template']['archive_users']
@@ -110,6 +113,9 @@ async def check_runtime(folder,outputs,batch):
             values=[r['cells']['Fault'] for r in table['rows']]
             assert all(r['origin']=='exact' and r['usable'] for r in values)
             assert {r['value'] for r in values}=={True,False}
+            if '--changes' in sys.argv:
+                assert all(x['value']!=y['value'] for x,y in zip(values,values[1:])),values
+                print('PASS change-only history', [x['value'] for x in values],flush=True)
             print('PASS one saved pen to exact table rows',len(values),'both BOOL states',flush=True)
             result=work.result()
             assert result['stopped'] and result['imitation'] and not result['tag_writes']

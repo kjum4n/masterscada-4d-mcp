@@ -28,9 +28,13 @@ with sqlite3.connect(':memory:') as db:
     write(32,0,None)
     db.execute('insert into skipped_data_regions values(3,0,?,?)',(ticks(1),ticks(10)))
     a=proof(min_good=4,max_gap_ms=29)
-    assert a['records']==7 and a['unique_good']==3 and a['duplicates']==1 and a['invalid']==3
+    assert a['records']==7 and a['unique_good']==2 and a['duplicates']==1 and a['invalid']==3
     assert a['issues']==['insufficient_good','invalid_samples','duplicate_timestamps','skipped_regions','gap_over_limit']
-    assert a['first_ms']==10 and a['last_ms']==50
+    assert a['first_ms']==20 and a['last_ms']==50
+    write(35,0x00A80000)
+    a=proof()
+    assert a['shutdown_markers']==1 and a['last_shutdown_ms']==35
+    assert a['invalid']==3 and a['unique_good']==2 and 'shutdown_marker' in a['issues']
     try:proof(6)
     except d.p.ToolError:pass
     else:raise AssertionError('row limit')

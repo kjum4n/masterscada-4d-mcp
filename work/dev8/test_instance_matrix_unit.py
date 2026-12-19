@@ -33,6 +33,14 @@ async def run(tmp):
     with patch.object(client,'entry',target/client.entry.name):
         async with client.connect(profile='reports') as (_,call):
             digest=(await call('archive_items',archive='pumps'))['archive_sha256']
+            async def review(**kw):
+                return await call('archive_signal_review',**dict(dict(archive='pumps',archive_sha256=digest,
+                      archive_ids=[3,1],audit=dict(start_ms=1735689600000,end_ms=1735696800000,min_good=3)),**kw))
+            proof=await review()
+            assert proof['passed'] and [r['field_path'] for r in proof['signals']]==['Rate','Давление']
+            await review(archive_ids=[3,3],error='distinct archive')
+            await review(archive_ids=[27],error='unknown or ambiguous')
+            await review(archive_sha256='0'*64,error='archive changed')
             async def report(**kw):
                 return await call('archive_instance_matrix',**dict(dict(archive='pumps',archive_sha256=digest,
                                   table=table,period=period),**kw))
@@ -56,9 +64,13 @@ async def run(tmp):
             await report(table=dict(table,rows=table['rows']*2),error='duplicate instance')
             await report(table=dict(table,measures=[flow,flow]),error='duplicate field')
             with closing(sqlite3.connect(path)) as db:
+                db.execute("insert into data_raw values(3,0,?,?,?)",((11644473600+1735689700)*10000000,5,0x00A80000))
                 db.execute("insert into items values(9,10,'Duplicate',10,'Rate',null,null)")
                 db.commit()
             digest=hashlib.sha256(path.read_bytes()).hexdigest()
+            proof=await review()
+            assert not proof['passed'] and proof['signals'][0]['issues']==['shutdown_marker']
+            assert proof['signals'][0]['last_shutdown_ms']==1735689700000 and proof['signals'][1]['passed']
             await report(error='unique archive key')
             await call('archive_matrix_export',**common,report_id=r['report_id'],error='matrix or archive changed')
 with tempfile.TemporaryDirectory() as tmp:asyncio.run(run(Path(tmp).resolve()))
