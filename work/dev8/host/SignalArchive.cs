@@ -25,7 +25,7 @@ using MasterSCADA.Scheme.Services.ValueType;
 using InSAT.Framework.Core.Services.Item.ScaleType;
 record ArchiveChoice(long id,bool? enabled=null,long? template=null,bool? expected_enabled=null,long? expected_template=null);
 partial class Probe {
-    static object SignalArchive(ItemInstance root,ArchiveChoice[] requests,out bool changed){
+    static object SignalArchive(ItemInstance root,ArchiveChoice[] requests,out bool changed,long? equipment=null){
         Guard(requests.Length is >=1 and <=48 && requests.Select(x=>x.id).Distinct().Count()==requests.Length,"archive selection");
         var tree=root.FindChildByRefNameSimple("ObjectRoot");
         var library=Library(root,"ProjectLibrary");
@@ -34,9 +34,28 @@ partial class Probe {
                 if(x.Id==owner.Id)return true;
             return false;
         }
+        var all=requests.ToList();
+        var allowed=new HashSet<long>();
+        if(equipment.HasValue){
+            var template=Templates(library).Single(x=>x.Id==equipment.Value);
+            var instances=DirectInstances(template);
+            Guard(!template.FollowLink(CommonLinks.Reference,LinkDirection.Forward).Any() &&
+                  requests.Length<=16 && instances.Length<=128 && (instances.Length+1)*requests.Length<=256 &&
+                  instances.All(i=>LocalOwner(i.Parent,tree)),"expected local instances within archive limit");
+            foreach(var req in requests){
+                var attr=template.Childs.Single(c=>c.Id==req.id && c.ItemType.TypeName==Attr);
+                var kind=attr.GetService<ValueTypeService>().ValueTypeString;
+                Guard(ScalarAsset(kind) && allowed.Add(attr.Id),"unique scalar template parameter required");
+                foreach(var inst in instances){
+                    var field=inst.Childs.Single(x=>x.ItemType.TypeName==Attr && x.DisplayName==attr.DisplayName);
+                    Guard(field.GetService<ValueTypeService>().ValueTypeString==kind && allowed.Add(field.Id),"different parameter type");
+                    all.Add(req with{id=field.Id});
+                }
+            }
+        }
         ItemInstance Local(long id){
             var it=root.ProjectInstance.ItemById(id,RequestMode.WaitRequest);
-            Guard(it!=null && it.ItemType.TypeName==Attr && it.Parent?.ItemType.TypeName==Obj && Under(it,tree),"expected a local object attribute");
+            Guard(it!=null && it.ItemType.TypeName==Attr && (equipment.HasValue?allowed.Contains(id):it.Parent?.ItemType.TypeName==Obj && Under(it,tree)),"expected a local object attribute");
             return it;
         }
         object Read(ArchiveChoice req){
@@ -53,7 +72,7 @@ partial class Probe {
                 enabled=Convert.ToBoolean(it.GetPropertyValue("MasterSCADA.Var.Historizing")),template=arc?.Id??0,
                 template_name=arc?.DisplayName,local_template=arc!=null && Under(arc,library),links=links.ToArray()};
         }
-        var before=requests.Select(Read).ToArray();
+        var before=all.Select(Read).ToArray();
         bool edit=requests[0].enabled.HasValue;
         changed=false;
         using var tx=edit?root.ProjectInstance.ActionManager.CreateTransaction("Offline archive selection"):null;
@@ -78,7 +97,7 @@ partial class Probe {
                 changed=true;
             }
         }
-        var after=requests.Select(Read).ToArray();
+        var after=all.Select(Read).ToArray();
         if(changed)tx.Commit();
         return new{before,after,changed};
     }

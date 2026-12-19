@@ -647,6 +647,61 @@ def signal_archives(rev,ids=None,targets=None,plan_id=None):
             return dict(revision=job if saved else rev,parent_revision=rev,plan_id=token,saved=saved,
                 signals=rows,changes=changes,verified=True,scope='Stored local object attributes. Actual samples require separate Runtime verification.')
 
+def template_archive_rows(request,rows,info):
+    params={x['id']:x for x in info['template']['parameters']}
+    instances=info['instances']
+    selected=[(x,params.get(x['id']),info['template']['id']) for x in request]
+    check(all(p for _,p,_ in selected),'select template parameters')
+    for item in request:
+        field=params[item['id']]
+        for obj in instances:
+            matches=[v for v in obj['parameters'] if v['name']==field['name'] and v['type']==field['type']]
+            check(obj['local'] and len(matches)==1,'instance field mismatch')
+            selected.append((item,matches[0],obj['id']))
+    check(len(rows)==len(selected) and len({row['id'] for row in rows})==len(rows),'unexpected archive row count')
+    expanded=[]
+    for row,(item,field,owner) in zip(rows,selected):
+        check((row['parent'],row['id'],row['name'],row['type'])==(owner,field['id'],field['name'],field['type']),
+              'template or instance mismatch')
+        if 'enabled' in item:
+            check(row['enabled'] is item['expected_enabled'] and row['template']==item['expected_template'],
+                  'inconsistent template or instance settings')
+        expanded.append(dict(item,id=field['id']))
+    return expanded
+
+def template_archives(rev,template,ids=None,targets=None,plan_id=None):
+    w.unique([template])
+    if targets is not None:
+        ids=[x.id for x in targets]
+        check(all(x.enabled or x.template is None for x in targets),'disable preserves template')
+    w.unique(ids,16)
+    read=[dict(id=i) for i in ids]
+    request=read if targets is None else [t.model_dump(exclude_none=True) for t in targets]
+    with store.editor_lock():
+        h=w.active(rev)
+        token=m.signature([store.VERSION,'equipment archives',rev,h['files'],template,request]) if targets is not None else None
+        if plan_id is not None:check(token==plan_id,'template archive plan mismatch')
+        with n.scratch(n.directory(rev),h['files']) as job:
+            def run(**kw):return store.invoke(job,'native',dict(job=job,assets=dict(template=template,**kw)))
+            info=run()
+            check(info['template'] and not info['truncated'] and (len(info['instances'])+1)*len(ids)<=256,
+                  'too many archive rows, reduce field count')
+            result=run(archives=request)
+            expanded=template_archive_rows(request,result['before'],info)
+            changes=verify_archives(expanded,result)
+            if changes:
+                check(run()==info,'equipment or signal drift')
+                saved=run(archives=read)
+                verify_archives(template_archive_rows(read,saved['before'],info),saved)
+                check(saved['after']==result['after'],'template archive mismatch on reopen')
+            publish=bool(changes and plan_id is not None)
+            if publish:n.publish(job,h['rows'],rev,design_summary=summarize(changes))
+            signals=[dict({k:v for k,v in row.items() if k!='links'},tracked_links=len(row['links'])) for row in result['after']]
+            return dict(revision=job if publish else rev,parent_revision=rev,saved=publish,plan_id=token,verified=True,
+                        template_id=template,parameters=signals[:len(ids)],instance_parameters=signals[len(ids):],
+                        changes=changes,instances=len(info['instances']),
+                        scope='Direct local instances. Static settings only. Sample availability needs a separate Runtime check.')
+
 class NewAlarm(p.Strict):
     source:w.Id
     name:str=Field(min_length=1,max_length=64)

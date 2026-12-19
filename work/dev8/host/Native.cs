@@ -108,6 +108,11 @@ partial class Probe {
         }
         if(r.assets!=null){
             var a=r.assets;
+            if(a.archives!=null){
+                var snapshot=SignalArchive(project.RootItem,a.archives,out bool edits,a.template);
+                if(edits)service.SaveProject();
+                return snapshot;
+            }
             if(a.seeds!=null)return AssetDependencies(project.RootItem,a);
             if(a.panel!=null && a.panel_owner_id.HasValue){
                 var created=AddEquipmentPanel(project.RootItem,a);

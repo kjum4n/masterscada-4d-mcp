@@ -25,7 +25,7 @@ record AssetPatch(long instance,long parameter,string expected,string value);
 record ExtendType(long id,Tag[] fields,int? length);
 record AssetBatch(ShapeSpec[] shapes,string name,Tag[] parameters,string owner,string[] instances,AssetPatch[] changes,Tag[][] presets,ExtendType[] extensions,Step[] panel,long? existing_owner_id=null);
 record TemplateValue(long parameter,string expected,string value);
-record AssetReq(long template,AssetBatch batch,long[] seeds,int depth,Step[] panel=null,TemplateValue[] defaults=null,long? panel_owner_id=null);
+record AssetReq(long template,AssetBatch batch,long[] seeds,int depth,Step[] panel=null,TemplateValue[] defaults=null,long? panel_owner_id=null,ArchiveChoice[] archives=null);
 record Axis(int start,int length);
 record ShapeSpec(string name,string kind,Tag[] fields,string element,Axis[] axes);
 partial class Probe {
