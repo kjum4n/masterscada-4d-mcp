@@ -431,6 +431,67 @@ def complete_window(fetch,start,end):
 _windows={}
 _window_lock=Lock()
 
+_ranges={}
+
+def archive_range(tag,start_ms,stop_ms,slice_ms,limit,cursor=None):
+    """Half-open time slices. A cursor either finishes its buffered slice or starts the next one."""
+    p=profile()
+    require(tag in p['tags'],'select an approved alias')
+    require(0<start_ms<stop_ms<253402300799000 and stop_ms-start_ms<=31*86400000,
+            'select up to 31 days with an exclusive stop_ms')
+    require(1000<=slice_ms<=300000 and 1<=limit<=500,'invalid time slice or row limit')
+    spec=(tag,start_ms,stop_ms,slice_ms,limit,p)
+    if not lock.acquire(False):return dict(connection='busy')
+    try:
+        for key,entry in list(_ranges.items()):
+            if entry[0]<=monotonic():del _ranges[key]
+        offset=total=0
+        lo=start_ms
+        cached=None
+        if cursor is not None:
+            require(re.fullmatch('[0-9a-f]{32}',cursor) and cursor in _ranges,'unknown or expired range cursor')
+            _,previous,session,lo,cached,offset,total=_ranges[cursor]
+            require(previous==spec,'range settings changed')
+            del _ranges[cursor]
+            if state(p)!=session:raise Fault('runtime_restarted')
+        else:session=state(p)
+        hi=min(stop_ms,lo+slice_ms)
+        if cached is None:
+            with access(p) as args:
+                if state(p)!=session:raise Fault('runtime_restarted')
+                now,info=archive_index(p,[tag],args)
+                require(stop_ms<=now,'stop_ms is in the future')
+                row,meta=info[tag]
+                if row['state']!='indexed':
+                    return dict(identity(p),tag=tag,index_state=row['state'],complete=False,
+                                samples=[],next_cursor=None,resume_ms=lo,records_read=total)
+                first,last=max(lo,row['first_ms']),min(hi-1,row['last_ms'])
+                points=[]
+                if first<=last:points,_=raw_points(args,meta,row['type'],first,last,True)
+                for point_row in points:point_row.pop('age_ms',None)
+                cached=dict(samples=points,**sample_evidence(points))
+        points=cached['samples']
+        chunk=points[offset:offset+limit]
+        index=offset+len(chunk)
+        done=index==len(points)
+        token=None
+        if not done or hi<stop_ms:
+            if len(_ranges)>=4:del _ranges[next(iter(_ranges))]
+            token=secrets.token_hex(16)
+            _ranges[token]=(monotonic()+120,spec,session,hi if done else lo,None if done else cached,
+                            0 if done else index,total+len(chunk))
+        return dict(identity(p),tag=tag,type=p['tags'][tag][1],index_state='indexed',
+                    slice_start_ms=lo,slice_stop_ms=hi,slice_records=len(points),slice_offset=offset,
+                    slice_sha256=cached['samples_sha256'],slice_complete=done,
+                    samples=chunk,records_read=total+len(chunk),next_cursor=token,complete=token is None,
+                    scope='Exclusive stop. Independent slice snapshots in one Runtime session. Completion does not imply continuous coverage.')
+    except Fault as e:
+        _ranges.clear()
+        return dict(connection=str(e))
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError,OSError):
+        return dict(connection='invalid_response')
+    finally:lock.release()
+
 def history_page(tag,seconds=30,limit=100,cursor=None):
     p=profile()
     require(tag in p['tags'] and 1<=seconds<=300 and 1<=limit<=500,'invalid page parameters')

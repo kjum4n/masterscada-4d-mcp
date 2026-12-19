@@ -1736,7 +1736,7 @@ def native_trend_review(expected_revision:str,trend:StrictInt,screen:StrictInt|N
 # Deliberately explicit. Newly added tools are never exposed in a restricted profile by default.
 LIMITED_TOOLS={
     'runtime':"""runtime_status runtime_read runtime_active_alarms runtime_history
-runtime_watch runtime_alarm_trace runtime_history_page runtime_trend_review
+runtime_watch runtime_alarm_trace runtime_archive_range runtime_history_page runtime_trend_review
 runtime_observation_review runtime_archive_catalog runtime_trend_set runtime_metrics
 runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archive_totals
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
@@ -2052,6 +2052,12 @@ def native_archive_template_apply(expected_revision:str,preset:design.ArchivePre
 def runtime_state_summary(tags:list[str],seconds:StrictInt=60,max_gap_ms:StrictInt=5000,end_ms:StrictInt|None=None)->dict:
     """Summarize simultaneous operating states for 2..6 approved BOOL archives. Count common time, all-off, overlaps and unknown time in a fixed window."""
     return online.state_summary(tags,seconds,max_gap_ms,end_ms)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_archive_range(tag:str,start_ms:StrictInt,stop_ms:StrictInt,slice_ms:StrictInt=300000,limit:StrictInt=250,
+                          cursor:str|None=None)->dict:
+    """Read an approved archive in bounded slices across up to 31 days. UTC milliseconds, exclusive stop_ms. Repeat identical arguments with next_cursor within 120 seconds, including after empty slices. Check complete."""
+    return online.archive_range(tag,start_ms,stop_ms,slice_ms,limit,cursor)
 
 if __name__=="__main__":
     main()

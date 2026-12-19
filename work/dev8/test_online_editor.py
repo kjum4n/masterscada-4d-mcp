@@ -384,9 +384,36 @@ async def check(work,call):
         closed=await call('runtime_archive_totals',**closed_args)
         buckets=await call('runtime_period_preview',**closed_args,interval_ms=5000)
         raw=closed['tags']['Raw']
+        span=dict(tag='Raw',start_ms=closed['start_ms'],stop_ms=pinned+1,slice_ms=6500,limit=3)
+        collected=[]
+        pages=0
+        parts=0
+        cursor=None
+        while True:
+            part=await call('runtime_archive_range',**span,cursor=cursor)
+            assert part['index_state']=='indexed' and part['connection']=='connected'
+            assert all(part['slice_start_ms']<=v['source_ms']<part['slice_stop_ms'] for v in part['samples'])
+            collected.extend(part['samples'])
+            assert part['records_read']==len(collected)
+            pages+=1
+            parts+=int(part['slice_complete'])
+            cursor=part['next_cursor']
+            if not cursor:break
+            assert pages<=20
+        assert part['complete'] and parts==4 and pages>4
+        assert api.sample_evidence(collected)['samples_sha256']==raw['samples_sha256']
+        print('PASS archive time and record pages, matching sample digest',parts,pages,len(collected),flush=True)
         print('Closed snapshot totals',samples(raw),samples(buckets['tags']['Raw']),flush=True)
         assert raw['samples_sha256']==buckets['tags']['Raw']['samples_sha256']
         assert abs(raw[rate]-sum(r['cells']['Raw'][rate] or 0 for r in buckets['rows']))<1e-7
+        import save_archive
+        output,receipt=await save_archive.export(call,'bench','Raw',closed['start_ms'],pinned+1,6500,3)
+        assert receipt['records']==len(collected) and receipt['pages']==pages and receipt['slices']==4
+        with (output/'samples.csv').open(encoding='utf-8-sig',newline='') as f:
+            import csv as archive_csv
+            csv_points=list(archive_csv.DictReader(f,delimiter=';'))
+        assert [int(r['source_ms']) for r in csv_points]==[p['source_ms'] for p in collected]
+        print('PASS saved archive CSV exact timestamps',len(csv_points),flush=True)
         change_args=dict(columns=[dict(tag='Fault'),dict(tag='Raw',mode='last',primary=False),
                                   dict(tag='Level',primary=False)],seconds=20,deadband_ms=10,limit=1,end_ms=pinned)
         page=await call('runtime_change_preview',**change_args)
@@ -487,9 +514,11 @@ async def check(work,call):
         for k,row in limits['tags'].items():
             assert row['last']['timestamp_origin']=='unverified' and len(row['scale'])+len(row['unobserved'])==8
             print('Scale',k,sorted(row['scale']),row['last']['status_encoding'],flush=True)
+        stale_range=(await call('runtime_archive_range',**span))['next_cursor']
         stale=(await call('runtime_history_page',**args))['next_cursor']
         stale_table=(await call('runtime_trend_table',**table_args))['next_cursor']
         print('Shutdown',work.result(),flush=True)
+        assert (await call('runtime_archive_range',**span,cursor=stale_range))=={'connection':'disconnected'}
         assert (await call('runtime_trend_table',**table_args,cursor=stale_table))=={'connection':'disconnected'}
         assert (await call('runtime_status'))['connection']=='disconnected'
         assert (await call('runtime_read',tags=['Level']))=={'connection':'disconnected'}
