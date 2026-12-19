@@ -1141,7 +1141,7 @@ def native_dependencies(expected_revision:str,seeds:list[model.StrictInt],depth:
 
 @server.tool(annotations=READ_ONLY)
 def native_object_plan(expected_revision:str,batch:assets.Batch,template_id:model.StrictInt=0)->dict:
-    """Plan nested STRUCT and ARRAY types, append fields or grow only the last dimension via extensions, create templates and instances, or provide equipment with per-instance values and optional screen. Copy expected text exactly. Include template_id for an existing template."""
+    """Plan nested STRUCT and ARRAY types, append fields or grow only the last dimension via extensions, create templates and instances, or provide equipment with per-instance values and optional screen. Copy expected text exactly. Include template_id for an existing template. To extend an existing station, provide batch.existing_owner_id and the exact owner name. The append preview verifies a scratch copy."""
     return assets.execute('plan',expected_revision,template_id,batch)
 
 @server.tool()

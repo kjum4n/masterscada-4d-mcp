@@ -38,6 +38,7 @@ class Extension(st.Model):
     fields:list[Member]=Field(default_factory=list,max_length=12)
     length:StrictInt|None=Field(None,ge=2,le=64)
 class Batch(st.Model):
+    existing_owner_id:StrictInt|None=Field(None,gt=0,lt=2**63,description='Append only to this local object ID. Also provide its exact owner name and an existing template_id.')
     equipment:list[eq.Device]=Field(default_factory=list,max_length=16)
     screen:eq.Panel|None=None
     extensions:list[Extension]=Field(default_factory=list,max_length=8)
@@ -78,6 +79,10 @@ def prepare(data,b):
     eq.devices(raw,data)
     raw['shapes']=eq.evaluate(deepcopy(data['types']),raw['shapes'],raw['extensions'])
     selected=data['template']
+    if b.existing_owner_id:
+        check(selected and raw['instances'] and not (b.name or b.changes or b.shapes or b.extensions),
+              'append only to an existing owner using a selected template')
+    else:raw.pop('existing_owner_id')
     if b.name:
         check(not selected and b.parameters,'new template requires template_id=0 and parameters')
         unique([b.name],[x['name'] for x in data['catalog']])
@@ -89,7 +94,7 @@ def prepare(data,b):
             else:check(p.type in types and p.value is None,'use a project aggregate without scalar initial value')
     else:check(not b.parameters,'parameters require new template')
     if raw['instances']:
-        check((selected or b.name) and b.owner and len(raw['instances'])+len(data['instances'])<=128,'provide owner and template, maximum 128 visible instances')
+        check((selected or b.name) and b.owner and (b.existing_owner_id or len(raw['instances'])+len(data['instances'])<=128),'provide owner and template, maximum 128 visible instances')
         unique([b.owner,*raw['instances']])
     else:check(not b.owner,'unused owner')
     entries={i['id']:i for i in data['instances']}
@@ -106,6 +111,32 @@ def prepare(data,b):
         q['value']=str(v)
         impact.append(dict(instance=item['id'],parameter=p['id'],name=p['name'],before=p['value'],after=q['value'],direct_consumers=p['consumers']))
     return raw,impact
+
+def appended(before,raw):
+    """Resolve a full replay only. A mixed request must never duplicate an existing item."""
+    parent=raw.get('existing_owner_id')
+    if not parent:return []
+    siblings=[x for x in before['instances'] if x['parent']==parent]
+    lookup={x['name'].casefold():x for x in siblings}
+    check(len(lookup)==len(siblings),'ambiguous existing names')
+    check(all(x['owner']==raw['owner'] and x['local'] for x in siblings),'existing owner name mismatch')
+    found=[lookup.get(k.casefold()) for k in raw['instances']]
+    if not any(found):return []
+    check(all(found),'mixed existing and new names, submit only missing equipment')
+    for i,row in enumerate(found):
+        check(row['name']==raw['instances'][i],'instance name case conflict')
+        actual={p['name']:p for p in row['parameters']}
+        values={v['name']:v for v in raw['presets'][i]} if raw.get('presets') else {}
+        for base in before['template']['parameters']:
+            p=actual.get(base['name'])
+            check(p and p['type']==base['type'] and p['shape']==base['shape'],'existing instance shape mismatch')
+            if base['type'] in eq.BASIC:
+                expected=values.get(base['name'],base)['value']
+                check(not p['sources'] and expected is not None and p['value'] is not None and
+                      scalar(p['type'],p['value'])==scalar(base['type'],expected),'different or linked existing setting')
+            else:check(False,'existing aggregate instance requires manual comparison')
+        check(len(actual)==len(before['template']['parameters']),'extra instance fields')
+    return found
 
 def plain(d):return {k:v for k,v in d.items() if k!='id'}
 def verify(before,raw,answer,after):
@@ -176,6 +207,7 @@ def verify(before,raw,answer,after):
                     v=next((p2['value'] for p2 in row['parameters'] if p2['name']==p['name']),None)
                     check(v is not None and scalar(p['type'],v)==scalar(p['type'],preset['value']),'wrong preset')
                     p['value']=v
+            if raw.get('existing_owner_id'):check(row and row['parent']==raw['existing_owner_id'],'wrong instance parent')
             check(row and row['local'] and row['name']==name and row.get('owner')==raw['owner'] and interface(row)==interface(expected),'wrong instance')
     return dict(preserved_instances=len(old),verified_changes=len(changed),**answer)
 
@@ -354,9 +386,16 @@ def execute(mode,revision,template=0,batch=None,plan=None,seeds=None,depth=2,pro
                     return g
                 prior=links() if seeds else None
                 digest=st.digest([n.store.VERSION,revision,h['files'],before,raw,prior])
-                if mode=='plan':
+                if mode=='plan' and not batch.existing_owner_id:
                     return dict(revision=revision,saved=False,plan_id=digest,template=template,batch=raw,impact=impact,dependencies=dependencies(prior,seeds,6) if prior else None)
-                check(mode=='apply' and digest==plan,'plan mismatch')
+                check(mode=='plan' or (mode=='apply' and digest==plan),'plan mismatch')
+                if batch.existing_owner_id:
+                    found=appended(before,raw)
+                    if found:
+                        if raw.get('panel'):eq.verify_panel(invoke(panel=raw['panel']),raw['panel'],found)
+                        return dict(revision=revision,saved=False,plan_id=digest,status='unchanged',verified=True,
+                                    existing=[i['id'] for i in found],existing_owner_id=batch.existing_owner_id)
+                    check(len(raw['instances'])+len(before['instances'])<=128,'maximum 128 visible instances')
                 answer=invoke(template=template,batch=raw)
                 after=invoke(template=answer['template'])
                 audit=verify(before,raw,answer,after)
@@ -367,7 +406,11 @@ def execute(mode,revision,template=0,batch=None,plan=None,seeds=None,depth=2,pro
                 panel=None
                 if raw.get('panel'):
                     panel=invoke(panel=raw['panel'])
-                    eq.verify_panel(panel,raw['panel'],after['instances'])
+                    eq.verify_panel(panel,raw['panel'],[i for i in after['instances'] if i['id'] in answer['created']])
+                if mode=='plan':
+                    return dict(revision=revision,saved=False,plan_id=digest,status='append',verified=True,template=template,
+                                batch=raw,existing_owner_id=batch.existing_owner_id,names=raw['instances'],
+                                preserved_instances=audit['preserved_instances'],new_screen=batch.screen.name if panel else None)
                 n.publish(job,h['rows'],revision)
                 return dict(revision=job,parent=revision,plan_id=digest,saved=True,reopened=True,audit=audit,panel=panel,**after)
     except (ValueError,TypeError,KeyError) as exc:raise n.ToolError('Library validation: '+str(exc).splitlines()[0][:180]) from exc

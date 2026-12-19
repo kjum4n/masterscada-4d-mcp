@@ -23,7 +23,7 @@ using MasterSCADA.Scheme.Services;
 using MasterSCADA.Scheme.Types;
 record AssetPatch(long instance,long parameter,string expected,string value);
 record ExtendType(long id,Tag[] fields,int? length);
-record AssetBatch(ShapeSpec[] shapes,string name,Tag[] parameters,string owner,string[] instances,AssetPatch[] changes,Tag[][] presets,ExtendType[] extensions,Step[] panel);
+record AssetBatch(ShapeSpec[] shapes,string name,Tag[] parameters,string owner,string[] instances,AssetPatch[] changes,Tag[][] presets,ExtendType[] extensions,Step[] panel,long? existing_owner_id=null);
 record TemplateValue(long parameter,string expected,string value);
 record AssetReq(long template,AssetBatch batch,long[] seeds,int depth,Step[] panel=null,TemplateValue[] defaults=null);
 record Axis(int start,int length);
@@ -260,8 +260,20 @@ partial class Probe {
         }
         var created=new List<long>();
         if(batch.instances.Length>0){
-            Guard(type!=null && !tree.Childs.Any(x=>String.Equals(x.DisplayName,batch.owner,StringComparison.OrdinalIgnoreCase)),"owner exists or missing type");
-            var parent=Put(tree,Obj,batch.owner);
+            Guard(type!=null,"missing type");
+            ItemInstance parent;
+            if(batch.existing_owner_id is long target){
+                Guard(batch.name==null && batch.shapes.Length==0 && batch.extensions.Length==0 && batch.changes.Length==0,"append only");
+                parent=root.ProjectInstance.ItemById(target,RequestMode.WaitRequest);
+                Guard(parent!=null && parent.ItemType.TypeName==Obj && parent.DisplayName==batch.owner &&
+                      LocalOwner(parent,tree),"expected local owner ID and name");
+                Guard(batch.panel==null || parent.Parent.Id==tree.Id,"panel requires a top-level owner");
+                var names=new HashSet<string>(parent.Childs.Select(x=>x.DisplayName),StringComparer.OrdinalIgnoreCase);
+                Guard(batch.instances.All(name=>names.Add(name)),"instance name conflict under existing owner");
+            }else{
+                Guard(!tree.Childs.Any(x=>String.Equals(x.DisplayName,batch.owner,StringComparison.OrdinalIgnoreCase)),"owner exists");
+                parent=Put(tree,Obj,batch.owner);
+            }
             foreach(var name in batch.instances){
                 var inst=parent.ManagementService.InsertInheritedCopy(type,TypesManager.Instance.GetItemType(InstanceType),CommonLinks.Reference,null,null,null);
                 inst.DisplayName=name;
