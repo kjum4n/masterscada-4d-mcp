@@ -464,7 +464,7 @@ def summarize(changes):
     for x in changes:
         kind=x['kind']
         key=x['field']
-        check(key in RULES[kind] or (kind=='pen' and key in ('append','remove')),'unknown summary field')
+        check(key in RULES[kind] or (kind=='archive' and key in ('enabled','template')) or (kind=='pen' and key in ('append','remove')),'unknown summary field')
         group=fields.setdefault(kind,{})
         group[key]=group.get(key,0)+1
     return dict(utc=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
@@ -484,7 +484,7 @@ def journal_entry(h):
     for name,group in s['fields'].items():
         check(name in RULES and type(group)==dict and group,'invalid summary kind')
         for field,count in group.items():
-            check((field in RULES[name] or (name=='pen' and field in ('append','remove'))) and type(count)==int and 1<=count<=s['objects'],'invalid summary count')
+            check((field in RULES[name] or (name=='archive' and field in ('enabled','template')) or (name=='pen' and field in ('append','remove'))) and type(count)==int and 1<=count<=s['objects'],'invalid summary count')
             total+=count
     check(s['objects']<=total<=s['objects']*20,'invalid summary total')
     return dict(out,recorded=True,utc=stamp.strftime('%Y-%m-%dT%H:%M:%SZ'),objects=s['objects'],changes=total,fields=s['fields'])
@@ -506,3 +506,54 @@ def journal(rev,limit=12):
             h=w.receipt(h['parent'])[0]
         check(h['parent'] not in seen,'history cycle')
         return dict(revision=rev,entries=entries,earlier=h['parent'],scope='Active ancestry only. Missing summaries are legacy or non-design revisions. No raw values or item IDs.')
+
+class ArchiveTarget(p.Strict):
+    id:w.Id
+    expected_enabled:StrictBool
+    expected_template:StrictInt=Field(ge=0,lt=2**63,description='Current template ID. Use zero for no template.')
+    enabled:StrictBool
+    template:w.Id|None=None
+
+def verify_archives(request,change):
+    before,after=change['before'],change['after']
+    check([r['id'] for r in request]==[r['id'] for r in before]==[r['id'] for r in after],'unexpected archive selection')
+    changes=[]
+    for item,a,b in zip(request,before,after):
+        if 'enabled' not in item:
+            check(a==b,'read changed archive settings')
+            continue
+        check(a['enabled'] is item['expected_enabled'] and a['template']==item['expected_template'],'archive precondition mismatch')
+        check(b['enabled'] is item['enabled'] and b['template']==(item.get('template') or a['template']),'wrong archive result')
+        check(not b['enabled'] or b['local_template'] and b['template']>0,'expected local template')
+        exclude={'enabled','template','template_name','local_template'} if b['template']!=a['template'] else {'enabled'}
+        check({k:v for k,v in a.items() if k not in exclude}=={k:v for k,v in b.items() if k not in exclude},'signal or links changed')
+        for key in ['enabled','template']:
+            if a[key]!=b[key]:changes.append(dict(kind='archive',id=a['id'],field=key,before=a[key],after=b[key]))
+    check(bool(changes)==change['changed'],'unexpected archive dirty flag')
+    return changes
+
+def signal_archives(rev,ids=None,targets=None,plan_id=None):
+    editing=targets is not None
+    if editing:
+        ids=[x.id for x in targets]
+        check(all(x.enabled or x.template is None for x in targets),'disable preserves template')
+    w.unique(ids,48)
+    read=[dict(id=k) for k in ids]
+    request=[x.model_dump(exclude_none=True) for x in targets] if editing else read
+    with store.editor_lock():
+        head=w.active(rev)
+        token=m.signature([store.VERSION,'signal-archives',rev,head['files'],request]) if editing else None
+        if plan_id is not None:check(editing and token==plan_id,'archive plan mismatch')
+        with n.scratch(n.directory(rev),head['files']) as job:
+            def invoke(items):return store.invoke(job,'native',dict(job=job,signal_archives=items))
+            result=invoke(request)
+            changes=verify_archives(request,result)
+            if changes:
+                reopened=invoke(read)
+                verify_archives(read,reopened)
+                check(result['after']==reopened['after'],'archive reopen mismatch')
+            saved=bool(plan_id is not None and changes)
+            if saved:n.publish(job,head['rows'],rev,design_summary=summarize(changes))
+            rows=[dict({k:v for k,v in row.items() if k!='links'},tracked_links=len(row['links'])) for row in result['after']]
+            return dict(revision=job if saved else rev,parent_revision=rev,plan_id=token,saved=saved,
+                signals=rows,changes=changes,verified=True,scope='Stored local object attributes. Actual samples require separate Runtime verification.')

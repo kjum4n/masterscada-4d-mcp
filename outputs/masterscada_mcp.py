@@ -1564,5 +1564,25 @@ def runtime_alarm_history(seconds:StrictInt=60,limit:StrictInt=100,min_severity:
     """Read one bounded page of archived events on the pinned imitation Runtime. Severity filtering applies after reading the page. No alarm acknowledgment."""
     return online.alarm_history(seconds,limit,min_severity)
 
+@server.tool(annotations=READ_ONLY)
+def native_signal_archives(expected_revision:str,ids:list[StrictInt])->dict:
+    """Read archive enable flags, template IDs and scope for 1..48 local object attributes via the editor SDK on a copy."""
+    return design.signal_archives(expected_revision,ids=ids)
+
+@server.tool(annotations=READ_ONLY)
+def native_signal_archive_plan(expected_revision:str,targets:list[design.ArchiveTarget])->dict:
+    """Dry-run local attribute archive flags and project template selection. Supply both old values for every signal. Verify after reopening."""
+    return design.signal_archives(expected_revision,targets=targets)
+
+@server.tool()
+def native_signal_archive_apply(expected_revision:str,targets:list[design.ArchiveTarget],plan_id:str)->dict:
+    """Apply an approved archive selection in an isolated local revision only. No changes to Runtime, drivers, storage or archive data."""
+    return design.signal_archives(expected_revision,targets=targets,plan_id=plan_id)
+
+@server.tool(annotations=READ_ONLY)
+def native_archive_coverage(expected_revision:str,screens:list[StrictInt]|None=None,reports:list[StrictInt]|None=None)->dict:
+    """Map archive report columns and reference pins on up to eight screens and eight reports to stored local archive settings. Separate disabled or unbound signals from unsupported inputs."""
+    return inspect_native.archive_coverage(expected_revision,screens or [],reports or [],read_db)
+
 if __name__=="__main__":
     report_clock.serve(server)

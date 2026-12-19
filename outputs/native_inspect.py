@@ -382,3 +382,65 @@ def screen_wires(rev,screen,expected,offset,limit,read_db):
                 more=offset+limit<len(rows),counts=dict(Counter(x['direction'] for x in rows)),
                 scope='Direct stored View.Connection edges only. Direction does not establish program behavior.',
                 **check_wires(rows,expected))
+
+def archive_uses(wires,reports):
+    # Current-value report variables and command buttons do not imply archive consumers.
+    uses=[]
+    for screen,rows in wires:
+        for row in rows:
+            if row['direction']=='display' and row.get('property')=='ReferenceParameter':
+                uses.append(dict(kind='reference_pin',screen=screen,widget=row['widget'],
+                                 terminal=row['terminal'],signal=row['signal']))
+    for report in reports:
+        for src in report['sources']:
+            for col in src['columns']:
+                if col['kind']=='MsArchiveBindedColumn':
+                    uses.append(dict(kind='report_archive',report=report['report'],source=src['name'],
+                                     column=col['name'],signal=col.get('link')))
+    check(len(uses)<=512,'too many consumers, reduce selection')
+    return uses
+
+def archive_coverage_rows(uses,settings):
+    counts=Counter()
+    missing=[]
+    for item in uses:
+        i=item['signal']
+        meta=settings.get(i)
+        if not i:status='unbound'
+        elif not meta:status='unsupported'
+        elif not meta['enabled']:
+            status='disabled'
+            if i not in missing:missing.append(i)
+        elif not meta['template']:status='enabled_without_template'
+        else:status='configured'
+        item['status']=status
+        counts[status]+=1
+    return dict(consumers=uses,counts=dict(counts),signals=list(settings.values()),disabled_ids=missing,
+                scope='Stored reference pins and archive columns only. Some displays need current data only. Verify samples in Runtime.')
+
+def archive_coverage(rev,screens,reports,read_db):
+    check(screens or reports,'select screens or reports')
+    if screens:w.unique(screens,8)
+    if reports:w.unique(reports,8)
+    with store.editor_lock():
+        h=w.active(rev)
+        with n.scratch(n.directory(rev),h['files']) as job:
+            report_data=[x['data'] for x in w.bundle(job,reports)] if reports else []
+            with read_db(next(n.directory(job).glob('*.fdb'))) as q:
+                uses=archive_uses([(i,screen_data(q,i)) for i in screens],report_data)
+                ids=sorted({u['signal'] for u in uses if u.get('signal')})
+                check(len(ids)<=48,'choose up to 48 distinct inputs')
+                inspectable=[]
+                for i in ids:
+                    if q("""select first 1 i.itemid from items i join types t on t.typeid=i.typeid
+                        join links ownlink on ownlink.targetid=i.itemid join types linkkind on linkkind.typeid=ownlink.typeid
+                        join items obj on obj.itemid=ownlink.sourceid join types o on o.typeid=obj.typeid
+                        where i.itemid=? and t.name='MasterSCADA.Attribute' and linkkind.name='Own' and o.name='MasterSCADA.Object'""",i):
+                        inspectable.append(i)
+            settings={}
+            if inspectable:
+                result=store.invoke(job,'native',dict(job=job,signal_archives=[dict(id=i) for i in inspectable]))
+                check(not result['changed'] and result['before']==result['after'] and
+                      inspectable==[x['id'] for x in result['after']],'unexpected archive selection')
+                settings={x['id']:{k:v for k,v in x.items() if k!='links'} for x in result['after']}
+            return dict(revision=rev,**archive_coverage_rows(uses,settings))
