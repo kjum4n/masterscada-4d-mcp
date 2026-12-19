@@ -38,7 +38,7 @@ record Tag(string name, string type, string value);
 record Graphic(string name,string kind,int x,int y,int width,int height,string fill,string text,string color,int font_size);
 record HmiInput(string[] source,string element,string property);
 record Command(string element,string[] target);
-record Step(string op, string name, string[] parent, Tag[] parameters, string[] source, string[] target,string template,int width,int height,string background,Graphic[] elements,HmiInput[] bindings,Command[] commands, string algorithm, StUnit unit,GraphSpec graph,GraphSpec previous,ShapeSpec[] shapes=null,Tag[] samples=null,Tag[] flags=null,Sheet sheet=null,PeriodDef[] periods=null,TableSpec matrix=null,FilterClause[] reportFilters=null);
+record Step(string op, string name, string[] parent, Tag[] parameters, string[] source, string[] target,string template,int width,int height,string background,Graphic[] elements,HmiInput[] bindings,Command[] commands, string algorithm, StUnit unit,GraphSpec graph,GraphSpec previous,ShapeSpec[] shapes=null,Tag[] samples=null,Tag[] flags=null,Sheet sheet=null,PeriodDef[] periods=null,TableSpec matrix=null,FilterClause[] reportFilters=null,DesignRequest design=null);
 record Request(Step[] steps);
 
 partial class Probe
@@ -140,6 +140,7 @@ partial class Probe
                 var (row,edited) = step.op switch {
                     "report" or "report_list" or "report_read"=>ReportStep(root,step,verify),
                     "matrix_test"=>MatrixTest(root,step.matrix,verify),
+                    "design_test"=>DesignBench(root,step.design,verify),
                     "archive_test"=>ArchiveTest(root,step.periods,verify),
                     "filter_test"=>FilterBench(root,step.name,step.reportFilters,verify),
                     "sample_objects"=>FixtureInstances(root,step,verify),

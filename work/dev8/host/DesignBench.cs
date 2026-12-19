@@ -1,0 +1,105 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Text;
+using System.Text.Json;
+using System.Globalization;
+using System.Collections.Generic;
+using InSAT.Framework.Core;
+using InSAT.Framework.Core.DataModel.Instances;
+using InSAT.Framework.Core.DataModel.Types;
+using InSAT.Framework.Core.Services.Interfaces;
+using InSAT.Framework.Core.Services.Store;
+using InSAT.Framework.Core.Services.System;
+using MasterSCADA.Scheme.Common;
+using MasterSCADA.View.Services;
+using InSAT.Framework.Core.Common;
+using InSAT.Framework.Core.Services.Item.LinksManagement;
+using MasterSCADA.Scheme.Services.ValueType;
+
+using MasterSCADA.Scheme.Services;
+using MasterSCADA.Scheme.Types;
+partial class Probe{
+    static (object,bool) DesignBench(ItemInstance root,DesignRequest request,bool verify){
+        var owner=Resolve(root,new[]{"ProcessBench"});
+        var pr=root.ProjectInstance.RootItem;
+        var lib=Library(root,"ProjectLibrary");
+        var win=Find(owner.FindChildByRefNameSimple("Resources").FindChildByRefNameSimple("Mnemoschemes"),"Panel",WindowType);
+        var elements=win.FindChildByRefNameSimple("Elements");
+        var sensor=Signal(root,new[]{"ProcessBench","Level"});
+        var state=Providers(Signal(root,new[]{"ProcessBench","Fault"})).Single();
+        Guard(state.DisplayName=="Fault","unexpected source");
+        var convert=typeof(MasterSCADA.Scripts.Model.ObjectItem).Assembly.GetType("MasterSCADA.Scripts.Model.ItemConverter",true).GetMethod("GetItem",BindingFlags.Static|BindingFlags.Public);
+        var model=(MasterSCADA.Scripts.Model.ObjectItem)convert.Invoke(null,new object[]{owner});
+        var records=new List<DesignNode>();
+        void Add(string kind,ItemInstance it){
+            Guard(it!=null && DesignKind(it)==kind,"unexpected control "+kind);
+            var row=request.items.Single(x=>x.kind==kind);
+            records.Add(new DesignNode(it.Id,kind,verify?null:row.fields));
+        }
+        Add("screen",win);
+        Add("graphic",Find(elements,"Label",UsageType));
+        ItemInstance Template(long id,string type){
+            var x=pr.ProjectInstance.ItemById(id,RequestMode.WaitRequest);
+            Guard(x?.ItemType.TypeName==type,"unknown Examples library type");
+            return x;
+        }
+        foreach(var d in new[]{("trend",8732,"MasterSCADA.View.ViewType",UsageType),("journal",7744,"MasterSCADA.View.JournalType",JournalUse)}){
+            var prototype=Template(d.Item2,d.Item3);
+            using var tx=verify?null:root.ProjectInstance.ActionManager.CreateTransaction("Bench widget");
+            var widget=verify?Find(elements,d.Item1,d.Item4):ViewService.InsertControl(win,prototype);
+            if(!verify){
+                widget.DisplayName=d.Item1;
+                widget.SetProperty("Designer.Layout.X",20d);widget.SetProperty("Designer.Layout.Y",d.Item1=="trend"?90d:390d);
+                widget.SetProperty("Designer.Layout.Width",900d);widget.SetProperty("Designer.Layout.Height",270d);
+                tx.Commit();
+            }
+            CheckReference(widget,prototype);
+            Add(d.Item1,widget);
+        }
+        using(var tx=verify?null:root.ProjectInstance.ActionManager.CreateTransaction("Bench archive")){
+            var box=lib.FindChildByRefNameSimple("ArchiveTemplates");
+            var arc=verify?Find(box,"Samples",HistoryType):lib.ManagementService.InsertAutoChild(TypesManager.Instance.GetItemType(HistoryType));
+            Guard(arc!=null,"archive create");
+            var svc=sensor.GetService<InSAT.Framework.Core.Services.Item.ScaleType.ScaleTypeService>();
+            if(!verify){
+                arc.DisplayName="Samples";
+                svc.ArchiveTemplateType=arc;
+                sensor.SetProperty("MasterSCADA.Var.Historizing",true);
+                tx.Commit();
+            }
+            Guard(svc.ArchiveTemplateType?.Id==arc.Id && Convert.ToBoolean(sensor.GetPropertyValue("MasterSCADA.Var.Historizing")),"archive connection");
+            Add("archive",arc);
+        }
+        using(var tx=verify?null:root.ProjectInstance.ActionManager.CreateTransaction("Bench alarm")){
+            var proto=Template(4237,"MasterSCADA.AlarmConditionType");
+            var resources=owner.FindChildByRefNameSimple("Resources");
+            var box=resources.Childs.SingleOrDefault(x=>x.ItemType.TypeName=="MasterSCADA.AlarmUsages");
+
+            var alarm=verify?Find(box,"High",AlarmUse):model.AddAlarm("High").ItemInstance;
+            Guard(alarm!=null,"alarm create");
+            if(!verify){
+                alarm.DisplayName="High";
+                alarm.FindChildByRefNameSimple("Active").GetService<LinksManagementService>().SetLink(SchemeLinks.ReadValue,state,LinkDirection.Forward);
+                tx.Commit();
+            }
+            CheckReference(alarm,proto);
+            Guard(Providers(alarm.FindChildByRefNameSimple("Active")).Single().Id==state.Id,"alarm connection");
+            Add("alarm",alarm);
+        }
+        var events=Template(72083,"MasterSCADA.System.EventsArchive");
+        if(!verify){
+            using var timer=root.ProjectInstance.ActionManager.CreateTransaction("Test archive interval");
+            model.EventsArchiveRef=(MasterSCADA.Scripts.Model.EventsArchiveItem)convert.Invoke(null,new object[]{events});
+            events.SetProperty("MasterSCADA.Archive.AutoSave",true);
+            SetDesign(events,"MasterSCADA.Archive.AutoSaveInterval",JsonSerializer.SerializeToElement(1000));
+            timer.Commit();
+        }
+        Guard(Convert.ToBoolean(events.GetPropertyValue("MasterSCADA.Archive.AutoSave")),"test archive autosave");
+        Guard(model.EventsArchiveRef?.Id==events.Id,"event archive binding");
+        var output=DesignStep(pr,new DesignRequest(records.ToArray(),true,true),out var changed);
+        return (output,!verify);
+    }
+}

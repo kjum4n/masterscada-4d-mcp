@@ -21,7 +21,7 @@ using MasterSCADA.Scheme.Services.ValueType;
 
 using MasterSCADA.Scheme.Services;
 using MasterSCADA.Scheme.Types;
-record NativeReq(string job,long id,long target,string value,string expected,long[] programs=null,Alter[] operations=null,LogicQuery logic=null,AssetReq assets=null,PeriodRequest period=null,MatrixRequest matrix=null,ExistingRequest existing=null);
+record NativeReq(string job,long id,long target,string value,string expected,long[] programs=null,Alter[] operations=null,LogicQuery logic=null,AssetReq assets=null,PeriodRequest period=null,MatrixRequest matrix=null,ExistingRequest existing=null,ExistingRequest[] bundle=null,bool tolerate=false,DesignRequest design=null);
 partial class Probe {
     static object Native(string bin,string lab){
         var r=JsonSerializer.Deserialize<NativeReq>(Console.In.ReadToEnd());
@@ -34,6 +34,28 @@ partial class Probe {
         var service=store.StoreService;
         using var project=service.OpenProject();
         Guard(project.Name==name && !service.OpenedAsReadOnly,"project state");
+        if(r.design!=null){
+            var result=DesignStep(project.RootItem,r.design,out var modified);
+            if(modified)service.SaveProject();
+            return result;
+        }
+        if(r.bundle!=null){
+            var requests=r.bundle;
+            Guard(requests.Length is >=1 and <=64 && requests.Select(x=>x.report).Distinct().Count()==requests.Length,"report set");
+            var rows=new List<object>();bool dirty=false;
+            Guard(!r.tolerate || requests.All(x=>x.changes==null),"inspection only");
+            foreach(var request in requests){
+                try {
+                    var entry=ExistingReport(project.RootItem,request);
+                    rows.Add(new {id=request.report,data=entry.Item1});
+                    dirty|=entry.Item2;
+                }catch(Exception e) when(r.tolerate) {
+                    rows.Add(new {id=request.report,unavailable=e.GetType().Name});
+                }
+            }
+            if(dirty)service.SaveProject();
+            return rows;
+        }
         if(r.existing!=null){
             var (result,edited)=ExistingReport(project.RootItem,r.existing);
             if(edited)service.SaveProject();

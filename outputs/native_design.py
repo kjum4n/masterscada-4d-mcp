@@ -1,0 +1,458 @@
+"""Offline SCADA design tools. Only allowlisted editor properties on checked copies."""
+from typing import Literal
+from pydantic import Field,StrictInt,StrictBool,StrictFloat
+from math import isfinite
+import json,os,re,ipaddress
+if __package__:from . import native_workspace as w
+else:import native_workspace as w
+n,p,m,store=w.n,w.p,w.m,w.store
+
+def check(ok,message):
+    if not ok:raise p.ToolError('Design: '+message)
+
+Kind=Literal['screen','graphic','trend','journal','alarm','limits','archive','storage','channel','pen','driver','module']
+class Edit(p.Strict):
+    id:w.Id
+    kind:Kind
+    fields:dict[str,StrictInt|StrictFloat|StrictBool|str]=Field(min_length=1,max_length=20,description='Use only field names and value types listed by native_design_schema.')
+class Batch(p.Strict):
+    items:list[Edit]=Field(min_length=1,max_length=48)
+    allow_library:StrictBool=False
+    allow_shared:StrictBool=False
+    allow_driver:StrictBool=False
+    allow_rebind:StrictBool=False
+
+TYPES={'screen':'View.ViewDeclarationInObject','graphic':'View.ViewUsage','trend':'View.ViewUsage',
+       'journal':'View.JournalUsage','alarm':'AlarmUsage','limits':'Struct.Field','archive':'ArchiveTemplate',
+       'storage':'System.Archive','channel':'System.Channel','pen':'Var.ArrayField','module':'System.IOModule','driver':'System.Protocol'}
+COMMON=dict(width=(1,16384),height=(1,16384),fill='color')
+WIDGET=dict(**COMMON,x=(-16384,16384),y=(-16384,16384),border='color',border_width=(0,40))
+SCALE=('raw_min','raw_max','scaled_min','scaled_max')
+RULES={
+ 'screen':COMMON,
+ 'graphic':dict(**WIDGET,text='plain',font_size=(6,144),font_color='color',bold='bool',italic='bool'),
+ 'trend':dict(**WIDGET,ticks=(2,100),tick_height=(1,60),axis_width=(0.25,10),resample=(0,86400),bad_color='color',scrollbar='bool'),
+ 'journal':dict(**WIDGET,show_filter='bool',show_legend='bool',show_toolbar='bool',show_status='bool'),
+ 'alarm':dict(message='plain',severity=(1,10)),
+ 'limits':{},
+ 'archive':dict(deadband=(0,1e10),percent='bool',min_ms=(0,86400000),max_ms=(1,86400000),on_change='bool',on_shutdown='bool',all_samples='bool'),
+ 'storage':dict(autosave='bool',autosave_ms=(1000,86400000)),
+ 'channel':{**{k:(-1e10,1e10) for k in SCALE},'scaling':'bool','node_id':'node_id','oid':'oid'},
+ 'pen':dict(min_y=(-1e10,1e10),max_y=(-1e10,1e10),label='plain',unit='plain',format='format',ticks_y=(2,100),thickness=(0.25,20),point_size=(0,40),autoscale='bool',visible='bool',constant='bool',show_axis='bool',group='plain',color='color',source_id=(1,2**63-1)),
+ 'driver':dict(endpoint='endpoint',keepalive_ms=(1000,3600000),read_ms=(100,3600000),resubscribe_ms=(1000,3600000),read_limit=(1,10000),publish_limit=(1,10000),nodes_per_query=(1,10000),parallel='bool'),
+ 'module':dict(ip='ipv4',timeout_ms=(100,120000),retries=(0,10),request_size=(1,100))}
+INTEGERS={'min_ms','max_ms','autosave_ms','ticks','severity','source_id','ticks_y',*(RULES['driver'].keys()-{'endpoint','parallel'}),*(RULES['module'].keys()-{'ip'})}
+
+def schema():
+    def spec(k,r):
+        if type(r)==tuple:return dict(type='integer' if k in INTEGERS else 'number',minimum=r[0],maximum=r[1])
+        return dict(type=r)
+    return dict(kinds={kind:{k:spec(k,r) for k,r in fields.items()} for kind,fields in RULES.items()},
+        rules=['Plain text only, 1..180 characters. Colors #RRGGBB or #AARRGGBB.',
+        'Use all four increasing range endpoints for scaling. Driver settings and channel addresses need allow_driver. No device access or credentials.',
+        'A pen source change needs allow_rebind and a permutation of the selected source_id values within one trend.',
+        'Inspect locked fields before editing. Limits on structured variables are read-only.',
+        'Explicit library and shared flags required when applicable. Confirm archive impact before applying.'])
+
+def validate(batch):
+    w.unique([i.id for i in batch.items],48)
+    request=batch.model_dump()
+    for item in request['items']:
+        kind=item['kind'];fields=item['fields']
+        if kind in ('driver','module') or set(fields)&{'node_id','oid'}:
+            check(batch.allow_driver,'confirm offline driver edit')
+        if 'source_id' in fields:check(batch.allow_rebind,'confirm pen signal swap')
+        for key,v in fields.items():
+            rule=RULES[kind].get(key)
+            check(rule,'unsupported design field '+key[:60])
+            if rule=='bool':check(type(v)==bool,'expected Boolean')
+            elif rule in ('node_id','oid','endpoint','ipv4','format'):
+                check(literal(rule,v),'invalid '+key)
+            elif rule=='color':
+                check(isinstance(v,str) and re.fullmatch('#[a-fA-F0-9]{6}(?:[a-fA-F0-9]{2})?',v),'invalid color')
+                fields[key]=('#FF'+v[1:] if len(v)==7 else v).upper()
+            elif rule=='plain':
+                check(isinstance(v,str) and v==v.strip() and 1<=len(v)<=180 and not v.startswith(('=','-','+','@')) and
+                      all(x.isprintable() and x not in '{}<>\\' for x in v),'plain design text required')
+            else:
+                check(type(v) in ((int,) if key in INTEGERS else (int,float)) and rule[0]<=v<=rule[1] and isfinite(v),'invalid '+key)
+        if kind=='channel' and (set(fields).intersection(SCALE) or fields.get('scaling')):
+            check(all(k in fields for k in SCALE) and fields['raw_min']<fields['raw_max'] and fields['scaled_min']<fields['scaled_max'],'supply both increasing ranges')
+    return request
+
+def audit(items,rows):
+    check([x['id'] for x in rows]==[x['id'] for x in items],'editor selection mismatch')
+    changes=[]
+    for req,row in zip(items,rows,strict=True):
+        fields=req['fields']
+        check(req['kind']==row['kind'] and not set(fields).intersection(row['locked']),'protected field')
+        old=row['before'];new=row['after']
+        check(new==dict(old,**fields),'editor rejected changes or changed another field on '+str(row['id']))
+        if row['kind']=='pen' and 'min_y' in new and 'max_y' in new and (not new.get('autoscale') or set(fields)&{'min_y','max_y'}):
+            check(new['min_y']<new['max_y'],'invalid pen range')
+        if row['kind']=='archive':
+            check(new['min_ms']<=new['max_ms'] and new['max_ms']>0,'check archive interval order')
+            check(not new['percent'] or new['deadband']<=100,'deadband percent')
+        changes.extend(dict(id=row['id'],kind=row['kind'],field=k,before=old[k],after=v) for k,v in fields.items() if old[k]!=v)
+    return changes
+
+def detail(rows):
+    return [{**{k:v for k,v in row.items() if k not in ('before','after','links','consumers')},
+        'values':row['after'],'links':row['links'][:128],'link_count':len(row['links']),
+        'archive_users':row['consumers'][:128],'archive_user_count':len(row['consumers']),
+        'editable':sorted(set(RULES[row['kind']]).intersection(row['after'])-set(row['locked']))} for row in rows]
+
+def operate(rev,ids=None,batch=None,plan_id=None):
+    if batch is not None:
+        request=validate(batch)
+        ids=[t.id for t in batch.items]
+    else:w.unique(ids,48)
+    with store.editor_lock():
+        head=w.active(rev)
+        with_query=dict(items=[dict(id=i) for i in ids])
+        if batch is not None:
+            token=m.signature([store.VERSION,'design',rev,head['files'],request])
+            if plan_id is not None:check(token==plan_id,'design plan mismatch')
+        with n.scratch(n.directory(rev),head['files']) as job:
+            def call(query):return store.invoke(job,'native',dict(job=job,design=query))
+            if batch is None:
+                rows=call(with_query)
+                check(ids==[x['id'] for x in rows],'selection mismatch')
+                return dict(revision=rev,items=detail(rows))
+            rows=call(request)
+            diff=audit(request['items'],rows)
+            saved=False
+            if diff:
+                reopened=call(with_query)
+                check(reopened==[dict(x,before=x['after']) for x in rows],'design or link mismatch on reopen')
+                if plan_id is not None:
+                    n.publish(job,head['rows'],rev)
+                    saved=True
+            return dict(revision=job if saved else rev,parent_revision=rev,plan_id=token,changes=diff,
+                        items=detail(rows),saved=saved,verified=True,checked_links=sum(len(r['links']) for r in rows))
+
+def catalog(rev,kind,read_db,offset,limit,text,screen,after_id):
+    check(0<=offset<=250000 and 1<=limit<=100 and 0<=after_id<2**63,'catalog bounds')
+    check(len(text)<=100 and all(c.isprintable() for c in text),'invalid query')
+    if screen is not None:
+        w.unique([screen])
+        check(kind in ('graphic','trend','journal'),'screen filter only for controls')
+    with store.editor_lock():
+        h=w.active(rev)
+        with n.scratch(n.directory(rev),h['files']) as job:
+            with read_db(next(n.directory(job).glob('*.fdb'))) as q:
+                types=dict(q('select name,typeid from types'))
+                labels=['MasterSCADA.'+TYPES[kind]]
+                if kind=='storage':labels.append('MasterSCADA.System.EventsArchive')
+                keys=[types[k] for k in labels if k in types]
+                if not keys:return dict(revision=rev,items=[],more=False)
+                sql="""select first ? skip ? i.itemid,substring(d."VALUE" from 1 for 120),o.sourceid,
+                    substring(r."VALUE" from 1 for 80),owner.sourceid
+                    from items i left join propsstr d on d.itemid=i.itemid and d.typeid=?
+                    left join links o on o.targetid=i.itemid and o.typeid=?
+                    left join links owner on owner.targetid=o.sourceid and owner.typeid=?
+                    left join links ref on ref.sourceid=i.itemid and ref.typeid=?
+                    left join propsstr r on r.itemid=ref.targetid and r.typeid=?
+                    where i.typeid in ("""+','.join('?' for _ in keys)+') and i.itemid>?'
+                args=[limit+1,offset,types['DisplayName'],types['Own'],types['Own'],types['Reference'],types['DisplayName'],*keys,after_id]
+                if screen is not None:
+                    sql+=' and owner.sourceid=?';args.append(screen)
+                if kind in ('trend','graphic'):
+                    sql+=(' and ' if kind=='trend' else ' and not ')+"""(coalesce(substring(r."VALUE" from 1 for 80),'') in (?,?))"""
+                    args+=['Тренд','Дискретный тренд']
+                if kind=='pen':
+                    sql+=' and exists(select 1 from propsstr pn where pn.itemid=o.sourceid and pn.typeid=? and pn."VALUE"=?)'
+                    args.extend([types['RefName'],'PensData'])
+                if kind=='limits':
+                    sql+=' and exists(select 1 from propsnum pn where pn.itemid=i.itemid and pn.typeid=?)'
+                    args.append(types.get('HiHiPriority',-1))
+                if text:
+                    sql+=' and (d."VALUE" containing ? or r."VALUE" containing ?)'
+                    args.extend([text,text])
+                rows=q(sql+' order by i.itemid',*args)
+                return dict(revision=rev,kind=kind,more=len(rows)>limit,items=[
+                    dict(id=i,name=name,parent=parent,prototype=proto,screen=win if kind in ('graphic','trend','journal') else None)
+                    for i,name,parent,proto,win in rows[:limit]],scope='Stored entries may include libraries or inherited instances. Check native_design_read before changes.')
+
+
+PROJECTION={'screen':['fill'],'graphic':['font_size'],'trend':['ticks','tick_height','axis_width','scrollbar'],
+    'journal':['show_filter','show_legend','show_toolbar','show_status'],'archive':list(RULES['archive']),
+    'alarm':['severity'],'channel':[*SCALE,'scaling']}
+
+def projection(rows):
+    index={x['kind']:x for x in rows}
+    check(len(rows)==len(index) and index.keys()==PROJECTION.keys(),'select one item of each bench kind')
+    check(index['graphic']['template']=='Текст' and index['trend']['template']=='Дискретный тренд'
+          and index['journal']['template']=='Архивный журнал','unsupported widget for this test')
+    edits=[]
+    for kind,keys in PROJECTION.items():
+        item=index[kind]
+        check(set(keys)<=item['values'].keys() and not set(keys).intersection(item['locked']),'missing or bound bench field')
+        edits.append(Edit(id=item['id'],kind=kind,fields={k:item['values'][k] for k in keys}))
+    pure=validate(Batch(items=edits))['items']
+    cfg={x['kind']:x['fields'] for x in pure}
+    cfg['alarm']['message']='Bench threshold'
+    size=cfg['graphic']['font_size']
+    check(int(size)==size,'bench needs an integer font size')
+    cfg['graphic']['font_size']=int(size)
+    scale=cfg.pop('channel')
+    check(scale['scaling'] and all(abs(scale[k])<=1e6 for k in SCALE)
+        and all(scale[b]-scale[a]>=1 for a,b in [SCALE[:2],SCALE[2:]]),'bench needs enabled, bounded ranges')
+    check(cfg['archive']['min_ms']<=5000 and cfg['archive']['on_change'],'bench needs on_change and min_ms <= 5000')
+    return cfg,scale
+
+def decimal(v):
+    s=format(v,'.10f').rstrip('0')
+    return s+'0' if s.endswith('.') else s
+def fixture(cfg,scale):
+    tags=[dict(name=k,type=t,value='False' if t=='BOOL' else '0') for k,t in [('ScanNo','INT'),('Raw','REAL'),('Level','REAL'),('Fault','BOOL')]]
+    pins=[dict(name=t['name'],direction='output',type=t['type'],initial=t['value']) for t in tags]
+    config=[dict(kind=k,fields=v) for k,v in cfg.items()]
+    a,b,c,d=(decimal(scale[k]) for k in SCALE)
+    body=f"""ScanNo := ScanNo + 1;
+Raw := ({a}) + INT_TO_REAL(ScanNo MOD 100) * (({b}) - ({a})) / 100.0;
+Level := (Raw - ({a})) * (({d}) - ({c})) / (({b}) - ({a})) + ({c});
+Fault := Level >= (({c}) + ({d})) / 2.0;"""
+    return dict(steps=[dict(op='isolate_example'),dict(op='object',name='ProcessBench',parent=[],parameters=tags),
+          dict(op='screen',name='Panel',parent=['ProcessBench'],width=1000,height=740,background=cfg['screen']['fill'],
+            elements=[dict(kind='Текст',name='Label',x=20,y=10,width=800,height=58,fill='#FFFFFFFF',text='Simulation',color='#FF19364B',font_size=cfg['graphic']['font_size'])]),
+          dict(op='structured',parent=['ProcessBench'],unit=dict(name='BenchModel',variables=pins,blocks=[],definitions=[],body=body,feeds=[])),
+          dict(op='design_test',design=dict(items=config)),dict(op='startup',parent=['ProcessBench'],name='Panel')])
+
+def judge_trace(rows,scale):
+    a,b,c,d=(scale[k] for k in SCALE)
+    checked={}
+    for row in rows:
+        scan=row.get('ScanNo')
+        if not scan:continue
+        step=scan%100
+        for key,v,span in [('Raw',a+(b-a)*step/100,b-a),('Level',c+(d-c)*step/100,d-c)]:
+            check(type(row.get(key)) in (int,float) and abs(row[key]-v)<=max(0.0001,abs(v)*2e-6,span*2e-6),'unexpected '+key)
+        check(row.get('Fault') is (step>=50),'threshold mismatch')
+        checked[scan]=row['Fault']
+    states=[checked[i] for i in sorted(checked)]
+    transitions=sum(a!=b for a,b in zip(states,states[1:]))
+    check(len(states)>=110 and min(states.count(v) for v in (True,False))>=30 and transitions>=3,'incomplete cycle')
+    return dict(scans=len(states),active=sum(states),transitions=transitions,scale_verified=True)
+
+def read_history(db,level,scale):
+    values=[r[0] for r in db.execute("""select d.value from data_raw d join items i on i.id=d.archive_itemid
+           where i.itemid=? and d.layer=0 and d.status_code=0 order by d.source_time limit 5000""",(level,))]
+    c,d=scale['scaled_min'],scale['scaled_max']
+    check(len(set(values))>=3 and all(type(v) in (float,int) and c-0.001<=v<=d+0.001 and
+        abs((v-c)*100/(d-c)-round((v-c)*100/(d-c)))<=.002 for v in values),'insufficient or invalid archived samples')
+    return dict(samples=len(values),minimum=min(values),maximum=max(values))
+
+def test(rev,ids):
+    check(os.getenv('MS4D_TRUSTED_TEST_HOST')=='1','trusted test host required')
+    check(len(ids)==7,'seven bench IDs required')
+    rows=operate(rev,ids=ids)['items']
+    cfg,scale=projection(rows)
+    return run_fixture(rev,cfg,scale)
+
+def alarm_test(rev,alarm):
+    check(os.getenv('MS4D_TRUSTED_TEST_HOST')=='1','trusted test host required')
+    x=operate(rev,ids=[alarm])['items'][0]
+    check(x['kind']=='alarm' and 'severity' in x['editable'],'select an alarm with a static priority')
+    severity=x['values']['severity']
+    check(type(severity)==int and 1<=severity<=2147483647,'invalid alarm priority')
+    cfg=dict(screen=dict(fill='#FFF3F7F9'),graphic=dict(font_size=16),
+             trend=dict(ticks=6,axis_width=2),journal=dict(show_legend=True,show_toolbar=True),
+             archive=dict(deadband=1.5,min_ms=1000,max_ms=240000),
+             alarm=dict(message='Bench threshold',severity=severity))
+    scale=dict(scaling=True,raw_min=0,raw_max=10000,scaled_min=0,scaled_max=1200)
+    return dict(run_fixture(rev,cfg,scale),source_alarm=alarm,projected_fields=['severity'])
+
+def run_fixture(rev,cfg,scale):
+    req=fixture(cfg,scale)
+    with store.editor_lock():
+        w.active(rev)
+        src,base=store.checked('baseline')
+        with store.stage_from(src,base['sha256']) as stage:
+            created=store.invoke(stage.name,'apply',req)
+            check(all(created['results'][i]['created'] for i in [1,3]),'fresh test object required')
+            saved=store.invoke(stage.name,'verify',req)
+            check(not saved['changed'],'fixture changed')
+            controls=saved['results'][4]
+            check({x['kind'] for x in controls}==cfg.keys() and len(controls)==len(cfg),'missing controls')
+            for x in controls:
+                check(all(x['after'].get(k)==v for k,v in cfg[x['kind']].items()),'bench readback mismatch')
+            folder=n.st.build(store,stage)
+            outputs=[[x['id'],x['name'],x['type']] for x in saved['results'][1]['parameters']]
+            rt=n.demo_bench.run(store,folder,outputs,{'finish':[0,265]}, {},judge=lambda rows:judge_trace(rows,scale))
+            level=next(i for i,name,_ in outputs if name=='Level')
+            history=p.archive_read(store.local(folder/'bench'/'data.db'),lambda db:read_history(db,level,scale))
+            alarm=next(x['id'] for x in controls if x['kind']=='alarm')
+            events=read_events(folder/'bench'/'EventsData.db',alarm,cfg['alarm']['severity'])
+            return dict(revision=rev,passed=events['verified'],settings=cfg,scale=scale,compiled=True,plc_connections_limit=0,
+                runtime=rt,history=history,events=events,
+                scope='Synthetic ST scaling, threshold and history. Selected properties only. No source project execution, channel driver, GUI rendering or operator interaction.')
+
+def read_events(file,alarm,severity):
+    import sqlite3
+    from contextlib import closing
+    if not file.exists():return dict(verified=False,records=0)
+    file=store.local(file)
+    with closing(sqlite3.connect(file.as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+        db.execute('pragma query_only=ON')
+        db.execute('pragma trusted_schema=OFF')
+        rows=db.execute("""select r.UpdateType,r.Time,r.ActiveTime,r.InActiveTime,r.Severity,r.Message
+              from events_recs r join events_alarms a on r.ArchiveAlarmId=a.ArchiveAlarmId
+              where a.ItemId=? order by r.RecId limit 1000""",(alarm,)).fetchall()
+    # Runtime updates Active in earlier records when an occurrence closes.
+    # Verify paired changes by their own timestamp, not the current flag.
+    starts=stops=0
+    pending=None
+    last=0
+    ok=True
+    durations=[]
+    for op,t,on,off,level,msg in rows:
+        if level!=severity or msg!='Bench threshold' or type(t)!=int or t<=last:
+            ok=False
+            break
+        if op==1 and t==on and pending is None:
+            pending=t
+            starts+=1
+        elif op==2 and t==off and pending is not None and pending==on:
+            durations.append(round((t-on)/10000,2))
+            pending=None
+            stops+=1
+        else:
+            ok=False
+            break
+        last=t
+    return dict(verified=ok and starts>=2 and stops>=1,records=len(rows),alarm_id=alarm,
+                active=starts,inactive=stops,durations_ms=durations,severity=severity)
+
+
+LayoutMode=Literal['left','right','top','bottom','center_x','center_y','equal_width','equal_height','distribute_x','distribute_y','move']
+
+def arrange(rows,mode,dx=0,dy=0):
+    check(2<=len(rows)<=48 and all(x['kind'] in ('graphic','journal','trend') and len(x['path'])>=3
+          for x in rows),'select 2..48 controls')
+    check(len({tuple(x['path'][1:3]) for x in rows})==1,'select controls in one container')
+    check((mode=='move')==bool(dx or dy) and -16384<=dx<=16384 and -16384<=dy<=16384,'offsets for move only')
+    boxes=[x['values'] for x in rows]
+    check(all(all(type(b.get(k)) in (int,float) and isfinite(b[k]) for k in ('x','y','width','height'))
+              and min(b['width'],b['height'])>0 for b in boxes),'explicit geometry required')
+    anchor=boxes[0]
+    proposed=[]
+    if mode.startswith('distribute'):
+        check(len(rows)>=3,'select at least three controls')
+        axis=mode[-1]
+        size='width' if axis=='x' else 'height'
+        order=sorted(range(len(rows)),key=lambda i:boxes[i][axis])
+        start=boxes[order[0]][axis]
+        end=boxes[order[-1]][axis]+boxes[order[-1]][size]
+        gap=(end-start-sum(b[size] for b in boxes))/(len(rows)-1)
+        check(gap>=0,'insufficient space without overlap')
+        cursor=start
+        new={}
+        for i in order:
+            new[i]=round(cursor,4)
+            cursor+=boxes[i][size]+gap
+        proposed=[{axis:new[i]} if i not in (order[0],order[-1]) else {} for i in range(len(rows))]
+    else:
+        for b in boxes:
+            proposed.append({
+                'left':{'x':anchor['x']},'right':{'x':anchor['x']+anchor['width']-b['width']},
+                'top':{'y':anchor['y']},'bottom':{'y':anchor['y']+anchor['height']-b['height']},
+                'center_x':{'x':anchor['x']+(anchor['width']-b['width'])/2},
+                'center_y':{'y':anchor['y']+(anchor['height']-b['height'])/2},
+                'equal_width':{'width':anchor['width']},'equal_height':{'height':anchor['height']},
+                'move':{'x':b['x']+dx,'y':b['y']+dy}}[mode])
+    edits=[]
+    for row,b,changes in zip(rows,boxes,proposed,strict=True):
+        fields={k:v for k,v in changes.items() if b[k]!=v}
+        check(not set(fields).difference(row['editable']),'geometry is locked')
+        if fields:edits.append(Edit(id=row['id'],kind=row['kind'],fields=fields))
+    return dict(mode=mode,changed=len(edits),batch=validate(Batch(items=edits)) if edits else None,
+                library_confirmation_required=any(x['scope']=='library' for x in rows))
+
+def compare(rev,ids):
+    w.unique(ids,48)
+    with store.editor_lock():
+        h=w.active(rev)
+        check(h['parent'],'no parent revision')
+        parent=w.receipt(h['parent'])[0]
+        check(w.info(parent)['project_guid']==w.info(h)['project_guid'],'different project')
+        def read(meta):
+            with n.scratch(n.directory(meta['revision']),meta['files']) as job:
+                rows=store.invoke(job,'native',dict(job=job,design=dict(items=[dict(id=i) for i in ids])))
+                check([x['id'] for x in rows]==ids,'selection mismatch')
+                return rows
+        old,new=read(parent),read(h)
+        changes=[]
+        for a,b in zip(old,new,strict=True):
+            check(a['kind']==b['kind'],'type mismatch')
+            fields=sorted(a['after'].keys()|b['after'].keys())
+            changes.append(dict(id=b['id'],kind=b['kind'],
+                fields=[dict(field=k,before=a['after'].get(k),after=b['after'].get(k)) for k in fields
+                        if a['after'].get(k)!=b['after'].get(k)],
+                links_changed=a['links']!=b['links'],consumers_changed=a['consumers']!=b['consumers'],
+                structure_changed=any(a[k]!=b[k] for k in ('path','template','scope','name','locked'))))
+        return dict(revision=rev,parent_revision=h['parent'],items=changes)
+
+def literal(rule,v):
+    if type(v)!=str or not 1<=len(v)<=512 or v!=v.strip() or not v.isprintable():return False
+    if rule=='node_id':
+        m=re.fullmatch(r'ns=(0|[1-9][0-9]{0,4});(i|s|g)=(.+)',v)
+        if not m or int(m[1])>65535:return False
+        if m[2]=='i':return bool(re.fullmatch(r'0|[1-9][0-9]{0,9}',m[3])) and int(m[3])<2**32
+        if m[2]=='g':return bool(re.fullmatch(r'[\da-fA-F]{8}(-[\da-fA-F]{4}){3}-[\da-fA-F]{12}',m[3],re.ASCII))
+        return bool(re.fullmatch(r'[\w. |:/,\[\]()-]+',m[3]))
+    if rule=='oid':
+        arcs=v.lstrip('.').split('.')
+        return (not v.startswith('..') and 2<=len(arcs)<=128 and all(re.fullmatch(r'0|[1-9][0-9]{0,9}',x)
+                and int(x)<2**32 for x in arcs) and int(arcs[0])<=2 and (arcs[0]=='2' or int(arcs[1])<40))
+    if rule=='ipv4':
+        try:ip=ipaddress.IPv4Address(v)
+        except ValueError:return False
+        return not (ip.is_unspecified or ip.is_multicast or ip.is_reserved)
+    if rule=='endpoint':
+        m=re.fullmatch(r'opc\.tcp://([a-zA-Z0-9.-]+):([1-9][0-9]{0,4})(?:/[A-Za-z0-9_.-]*)*',v)
+        if not m or int(m[2])>65535 or len(m[1])>253 or '..' in v:return False
+        if re.fullmatch('[0-9.]+',m[1]):return literal('ipv4',m[1])
+        return all(re.fullmatch(r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?',p) for p in m[1].split('.'))
+    return rule=='format' and bool(re.fullmatch('[fFnNeEgG][0-9]',v))
+
+def pens(rev,trend):
+    w.unique([trend])
+    with store.editor_lock():
+        head=w.active(rev)
+        with n.scratch(n.directory(rev),head['files']) as job:
+            rows=store.invoke(job,'native',dict(job=job,design=dict(items=[],trend_id=trend)))
+            check(all(r['kind']=='pen' and r['path'][3]==trend for r in rows),'invalid pen path')
+            return dict(revision=rev,trend=trend,items=detail(rows))
+
+def swap(rev,trend,first,second):
+    w.unique([first,second])
+    data=pens(rev,trend)
+    refs={x['id']:x['values'].get('source_id') for x in data['items']}
+    check(refs.get(first) and refs.get(second) and refs[first]!=refs[second],'two distinct bound pens required')
+    return dict(revision=rev,trend=trend,batch=Batch(items=[
+        Edit(id=i,kind='pen',fields={'source_id':refs[j]}) for i,j in [(first,second),(second,first)]]).model_dump(),
+        instructions='Set allow_rebind after inspecting both sources, then call native_design_plan. Bound colors stay on their original pens.')
+
+def rewrite(rows,prefix,replacement):
+    check(1<=len(prefix)<=200 and 1<=len(replacement)<=200 and prefix!=replacement
+          and prefix.isprintable() and replacement.isprintable(),'distinct, non-empty address prefixes required')
+    items=[]
+    seen=set()
+    for x in rows:
+        key={'snmp':'oid','opcua':'node_id'}.get(x['driver'])
+        check(x['kind']=='channel' and key in x['editable'],'select editable OPC UA or SNMP channels')
+        old=x['values'][key]
+        check(old.startswith(prefix),'prefix not found on channel '+str(x['id']))
+        new=replacement+old[len(prefix):]
+        check(literal(key,new),'invalid rewritten address')
+        parent=x['path'][1]
+        check((parent,key,new) not in seen,'duplicate target in selection')
+        seen.add((parent,key,new))
+        items.append(Edit(id=x['id'],kind='channel',fields={key:new}))
+    return Batch(items=items).model_dump()
+
+def address_preview(rev,ids,prefix,replacement):
+    rows=operate(rev,ids=ids)['items']
+    return dict(revision=rev,batch=rewrite(rows,prefix,replacement),
+        instructions='Only selected channels were checked. Review target addresses, set allow_driver=true and use native_design_plan.')
