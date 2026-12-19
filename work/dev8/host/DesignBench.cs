@@ -33,16 +33,19 @@ partial class Probe{
         Guard(state.DisplayName=="Fault","unexpected source");
         var convert=typeof(MasterSCADA.Scripts.Model.ObjectItem).Assembly.GetType("MasterSCADA.Scripts.Model.ItemConverter",true).GetMethod("GetItem",BindingFlags.Static|BindingFlags.Public);
         var model=(MasterSCADA.Scripts.Model.ObjectItem)convert.Invoke(null,new object[]{owner});
-        if(request.seed_scale){
-            var signal=(MasterSCADA.Scripts.Model.AttributeItem)convert.Invoke(null,new object[]{sensor});
+        if(request.seed_scale)foreach(var tag in request.seed_analog?new[]{"Level","Mirror"}:new[]{"Level"}){
+            bool mirror=tag=="Mirror";
+            var inputSignal=mirror?Signal(root,new[]{"ProcessBench",tag}):sensor;
+            var signal=(MasterSCADA.Scripts.Model.AttributeItem)convert.Invoke(null,new object[]{inputSignal});
             if(!verify){
                 using var tx=root.ProjectInstance.ActionManager.CreateTransaction("Synthetic analog limits");
                 signal.ScaleType="Шкала AI";
                 var scale=(MasterSCADA.Scripts.Model.ScaleAIItem)signal.Scale;
                 scale.Minimum=0;
                 scale.Maximum=1200;
-                scale.Hi=850;
-                scale.Lo=180;
+                if(request.seed_analog)scale.Unit="m";
+                scale.Hi=mirror?900:850;
+                scale.Lo=mirror?120:180;
                 scale.UseHi=true;
                 scale.UseLo=true;
                 scale.ActiveHi=true;
@@ -52,7 +55,7 @@ partial class Probe{
                 tx.Commit();
             }
             var actual=(MasterSCADA.Scripts.Model.ScaleAIItem)signal.Scale;
-            Guard(actual.UseHi && actual.UseLo && actual.Hi==850 && actual.Lo==180,"synthetic scale mismatch");
+            Guard(actual.UseHi && actual.UseLo && actual.Hi==(mirror?900:850) && actual.Lo==(mirror?120:180),"synthetic scale mismatch");
         }
         var records=new List<DesignNode>();
         void Add(string kind,ItemInstance it){

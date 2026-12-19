@@ -1679,5 +1679,15 @@ def native_analog_scale_apply(expected_revision:str,edits:list[design.ScaleEdit]
     """Apply a verified analog threshold plan to a new offline revision. No remote write, deployment or alarm acknowledgment."""
     return design.analog(expected_revision,edits=edits,plan_id=plan_id)
 
+@server.tool(annotations=READ_ONLY)
+def runtime_scale_check(expected:dict[str,online.ScaleExpectation],seconds:StrictInt=1,tolerance:StrictInt|StrictFloat=0)->dict:
+    """Compare observed limits to expected thresholds keyed by 1..4 approved aliases. Use entries from native_analog_scales.runtime_expectations. ID and type must match. No writes."""
+    return online.scale_check(expected,seconds,tolerance)
+
+@server.tool(annotations=READ_ONLY)
+def native_analog_template_preview(expected_revision:str,source:StrictInt,targets:list[StrictInt],fields:list[design.LimitName])->dict:
+    """Prepare selected threshold values from one fixed analog scale for 1..31 matching attributes. Check units, ranges and enabled fields. Pass plan_arguments to native_analog_scale_plan."""
+    return design.analog_template(expected_revision,source,targets,fields)
+
 if __name__=="__main__":
     report_clock.serve(server)

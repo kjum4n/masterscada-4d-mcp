@@ -994,3 +994,46 @@ def task_statistics(seconds):
         sleep(seconds)
         return task_window(start,collect())
     return observe(p,None,query)
+
+class ScaleExpectation(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True,allow_inf_nan=False)
+    id:StrictInt=Field(gt=0,lt=2**63)
+    type:str=Field(pattern='^(REAL|LREAL)$')
+    thresholds:dict[str,StrictInt|StrictFloat]=Field(min_length=1,max_length=4)
+    active_fields:list[str]=Field(max_length=4)
+
+def review_scale(expected,observed,tolerance):
+    thresholds=expected.thresholds
+    enabled={'Active'+k for k in expected.active_fields}
+    fields=observed['scale']
+    result=[]
+    for k in sorted(set(thresholds)|enabled|set(fields)):
+        rec=fields.get(k)
+        setpoint=thresholds.get(k)
+        actual=rec['value'] if rec else None
+        if rec is None:state='unobserved'
+        elif k not in thresholds and k not in enabled:state='unexpected_field'
+        elif rec['quality']=='nonzero' or actual is None or rec['status_encoding']=='unknown':state='invalid_quality_or_value'
+        elif k in enabled:state='flag_reported'
+        else:state='match' if abs(actual-setpoint)<=tolerance else 'different'
+        result.append(dict(field=k,expected_value=setpoint,observed_value=actual,state=state,
+                           status_encoding=rec['status_encoding'] if rec else None))
+    codes={x['state'] for x in result}
+    outcome=('different' if codes & {'unexpected_field','different'} else
+             'incomplete' if codes & {'unobserved','invalid_quality_or_value'} else 'match')
+    return dict(outcome=outcome,monitor=observed['state'],fields=result)
+
+def scale_check(expected,seconds,tolerance):
+    p=profile()
+    require(1<=len(expected)<=4 and 0<=tolerance<=1e12,'select 1..4 profiles and a finite absolute tolerance')
+    for tag,entry in expected.items():
+        require(p['tags'].get(tag)==[entry.id,entry.type],'alias, signal ID or type mismatch')
+        require(set(entry.thresholds)<={'Hi','HiHi','Lo','LoLo'} and
+                len(set(entry.active_fields))==len(entry.active_fields) and set(entry.active_fields)<=set(entry.thresholds)
+                and all(-1e100<=v<=1e100 for v in entry.thresholds.values()),'invalid threshold fields')
+    response=scale_read(list(expected),seconds)
+    if response['connection']!='connected':return response
+    tags={k:review_scale(entry,response['tags'][k],tolerance) for k,entry in expected.items()}
+    return dict(identity(p),server_utc=response['server_utc'],tags=tags,tolerance=tolerance,
+                passed=all(row['outcome']=='match' for row in tags.values()),
+                scope='Last observed limits and flag presence only. No proof of project equivalence or source freshness.')

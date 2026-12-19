@@ -38,9 +38,9 @@ async def run(rev,ids):
         assert (await call('native_restore_apply',**undo,plan_id=restore['plan_id']))['switched']
         assert await read(rev)==before
         print('PASS scale saved, non-target controls, archive, stale guard, no-op and undo')
-        return child
+        return child,saved['runtime_expectations'][0]
 
-async def observe_child(folder,outputs):
+async def observe_child(folder,outputs,expected):
     from concurrent.futures import ThreadPoolExecutor
     import time
     import native_design as design
@@ -50,7 +50,7 @@ async def observe_child(folder,outputs):
         version=str(version),tags={name:[i,typ] for i,name,typ in outputs}))
     with ThreadPoolExecutor(max_workers=1) as executor:
         async with client.connect() as (_,call):
-            work=executor.submit(design.n.demo_bench.run,s,folder,outputs,{'finish':[0,115]}, {},
+            work=executor.submit(design.n.demo_bench.run,s,folder,outputs,{'finish':[0,160]}, {},
                 judge=lambda rows:dict(scans=len(rows)),diagnostics=True)
             trace=folder/'bench/trace.jsonl'
             while not trace.exists() or trace.stat().st_size<40:
@@ -65,6 +65,14 @@ async def observe_child(folder,outputs):
                 for key,states in row['activity'].items():
                     if states['observed_true']:seen.add(key)
                 print('Saved scale in Runtime',row['last']['value'],values,flush=True)
+            compared=await call('runtime_scale_check',expected={'Level':expected})
+            assert compared['passed'] and len(compared['tags']['Level']['fields'])==4,compared
+            old=dict(expected,thresholds=dict(Lo=180,Hi=850))
+            mismatch=await call('runtime_scale_check',expected={'Level':old})
+            assert not mismatch['passed'] and mismatch['tags']['Level']['outcome']=='different'
+            assert sum(x['state']=='different' for x in mismatch['tags']['Level']['fields'])==2
+            await call('runtime_scale_check',expected={'Raw':expected},error='signal ID or type mismatch')
+            print('PASS verified scale, two mismatches and wrong alias refused',flush=True)
             result=work.result()
             assert result['stopped'] and result['imitation'] and not result['tag_writes']
             assert seen=={'ActiveHi','ActiveLo'}
@@ -99,7 +107,7 @@ with s.editor_lock():
             shutil.copytree(stage/'Examples',folder)
             receipt=json.dumps(dict(revision=rev,files={x:s.sha(stage/'Examples'/x) for x in s.FILES},parent=None,rows=[]))
             for name in (rev+'.json','active.json'):(lab/'native'/name).write_text(receipt)
-            child=asyncio.run(run(rev,ids))
+            child,expected=asyncio.run(run(rev,ids))
             if '--runtime' in sys.argv:
                 if os.getenv('MS4D_TRUSTED_TEST_HOST')!='1':raise RuntimeError('Trusted host opt-in required')
                 import native_design as design
@@ -107,4 +115,4 @@ with s.editor_lock():
                 with s.stage_from(source,s.digest(source)) as runtime:
                     assembled=design.n.st.build(s,runtime)
                     outputs=[[x['id'],x['name'],x['type']] for x in verified['results'][1]['parameters']]
-                    asyncio.run(observe_child(assembled,outputs))
+                    asyncio.run(observe_child(assembled,outputs,expected))

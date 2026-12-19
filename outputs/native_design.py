@@ -753,5 +753,49 @@ def analog(rev,ids=None,edits=None,plan_id=None):
             for row in rows:
                 row['issues']=scale_issues(row)
                 if 'links' in row:row['tracked_links']=len(row.pop('links'))
+            expectations=[dict(id=row['id'],type=row['type'],
+                thresholds={k:v for k,v in row['values'].items() if row['enabled'][k]},
+                active_fields=[k for k,v in row['active_flags'].items() if v and row['enabled'][k]])
+                for row in rows if row.get('editable') and not row['issues'] and any(row['enabled'].values())]
             return dict(revision=job if saved else rev,parent_revision=rev,plan_id=token,signals=rows,changes=changes,
+                        runtime_expectations=expectations,
                         saved=saved,verified=True)
+
+def prepare_scale_template(source,targets,fields):
+    check(1<=len(fields)<=4 and len(set(fields))==len(fields) and set(fields)<={'LoLo','Lo','Hi','HiHi'},
+          'select distinct threshold names')
+    check(source['editable'] and not scale_issues(source) and all(source['enabled'][key] for key in fields),
+          'select enabled thresholds on a fixed source')
+    check(type(source['unit'])==str and bool(source['unit'].strip()),'source engineering unit required')
+    reports=[]
+    edits=[]
+    blocked=False
+    for row in targets:
+        findings=[]
+        if not row['editable']:findings.append('not_editable')
+        else:
+            if row['type']!=source['type']:findings.append('different_type')
+            if row['unit']!=source['unit']:findings.append('different_unit')
+            if (row['minimum'],row['maximum'])!=(source['minimum'],source['maximum']):findings.append('different_range')
+            if any(not row['enabled'][k] for k in fields):findings.append('disabled')
+            if scale_issues(row):findings.append('invalid_target')
+        changes=[]
+        if not findings:
+            edit=ScaleEdit(id=row['id'],expected={k:row['values'][k] for k in fields},
+                           values={k:source['values'][k] for k in fields})
+            try:_,changes,_=scale_prediction([row],[edit])
+            except p.ToolError:findings.append('invalid_result')
+            if changes:edits.append(edit.model_dump())
+        if findings:blocked=True
+        reports.append(dict(id=row['id'],name=row['name'],changes=changes,issues=findings))
+    return dict(source=source['id'],fields=fields,targets=reports,blocked=blocked,
+                edits=edits if not blocked else [],unit=source['unit'],
+                scope='Existing enabled threshold values only. Flags, messages, hysteresis, priorities and archives stay local.')
+
+def analog_template(rev,source,targets,fields):
+    check(1<=len(targets)<=31,'select 1..31 targets')
+    result=analog(rev,ids=[source,*targets])
+    origin,*rows=result['signals']
+    preview=prepare_scale_template(origin,rows,fields)
+    return dict(revision=rev,**preview,plan_arguments=dict(expected_revision=rev,edits=preview['edits'])
+                if preview['edits'] else None)
