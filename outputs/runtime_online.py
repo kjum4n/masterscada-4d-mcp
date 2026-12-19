@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from http.client import HTTPConnection,HTTPException
 from threading import Lock
 from math import isfinite
+from pydantic import StrictInt,StrictFloat,StrictBool,BaseModel,ConfigDict,Field
 from time import monotonic,sleep
 import json,os,re,secrets
 from mcp.server.mcpserver.exceptions import ToolError
@@ -448,3 +449,74 @@ def trend(tag,seconds=60,gap_ms=0,bins=20):
     data.pop('session')
     try:return dict(data,**summarize(data.pop('samples'),data['type'],gap_ms,bins))
     except (Fault,OverflowError):return dict(connection='invalid_response')
+
+class Observation(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True,allow_inf_nan=False)
+    observed_ms:StrictInt=Field(gt=0,lt=253402300799000)
+    connected:StrictBool
+    value:StrictInt|StrictFloat|StrictBool|None=None
+    source_ms:StrictInt|None=Field(default=None,gt=0,lt=253402300799000)
+    quality_code:StrictInt|None=Field(default=None,ge=0,lt=2**32)
+    counter:StrictInt|None=Field(default=None,ge=0,lt=2**63)
+    counter_ms:StrictInt|None=Field(default=None,gt=0,lt=253402300799000)
+    counter_quality:StrictInt|None=Field(default=None,ge=0,lt=2**32)
+
+def replay(rows,stale_ms):
+    require(1<=len(rows)<=512 and 1<=stale_ms<=86400000,'invalid observation bounds')
+    prior_time=0
+    prior=None
+    windows=[]
+    events=[]
+    counts={}
+    value_changes=advances=disconnects=recoveries=0
+    usable=None
+    confirmed=None
+    for i,r in enumerate(rows):
+        require(r.observed_ms>prior_time,'observation timestamps must increase')
+        prior_time=r.observed_ms
+        require(r.counter is not None or (r.counter_ms is None and r.counter_quality is None),'missing counter value')
+        if not r.connected:
+            require(all(v is None for v in [r.value,r.source_ms,r.quality_code,r.counter]),'disconnected observations must not carry values')
+        changed_link=prior is not None and prior.connected!=r.connected
+        if changed_link:
+            recoveries+=int(r.connected)
+            disconnects+=int(not r.connected)
+        if r.connected:
+            value=point(dict(value=r.value,sourceTime=r.source_ms,statusCode=r.quality_code),
+                        'BOOL' if isinstance(r.value,bool) else 'LREAL',r.observed_ms,stale_ms)
+            if prior and prior.connected and prior.value is not None and r.value is not None:
+                require(isinstance(prior.value,bool)==isinstance(r.value,bool),'signal type changed')
+                value_changes+=int(prior.value!=r.value)
+            if r.counter is None:
+                usable=confirmed=None
+            else:
+                rec=point(dict(value=r.counter,sourceTime=r.counter_ms,statusCode=r.counter_quality),'DINT',r.observed_ms,stale_ms)
+                if prior and prior.connected and prior.counter is not None and prior.counter<r.counter:advances+=1
+                if rec['quality']=='nonzero' or r.counter_ms is None or rec['age_ms']<0:
+                    usable=confirmed=None
+                elif usable is not None and (r.counter<usable['value'] or r.counter_ms<usable['source_ms'] or
+                                          r.counter!=usable['value'] and r.counter_ms==usable['source_ms']):
+                    usable=confirmed=None
+                elif usable is not None and r.counter>usable['value']:confirmed=r.counter_ms
+                if r.counter_ms is not None and rec['quality']!='nonzero' and rec['age_ms']>=0:usable=rec
+            state,reason='unknown','no_confirmed_advance'
+            if r.value is None:reason='missing_value'
+            elif r.quality_code not in (None,0):reason='nonzero_quality'
+            elif confirmed is not None:
+                state='stale' if r.observed_ms-confirmed>stale_ms else 'fresh'
+                reason='source_counter'
+            elif r.counter_ms is None:reason='missing_source_metadata'
+            counts[value['quality']]=counts.get(value['quality'],0)+1
+        else:
+            state,reason='disconnected','connection_lost'
+            usable=confirmed=None
+        if not windows or windows[-1]['state']!=state or windows[-1]['reason']!=reason:
+            windows.append(dict(state=state,reason=reason,first=i,last=i,from_ms=r.observed_ms,to_ms=r.observed_ms))
+        else:
+            windows[-1].update(last=i,to_ms=r.observed_ms)
+        if changed_link:events.append(dict(index=i,time_ms=r.observed_ms,connected=r.connected))
+        prior=r
+    return dict(records=len(rows),duration_ms=rows[-1].observed_ms-rows[0].observed_ms,
+                quality=counts,value_changes=value_changes,counter_increases=advances,
+                disconnects=disconnects,recoveries=recoveries,connection_events=events,windows=windows,
+                scope='Offline observations only. Receipt time is not a source timestamp.')

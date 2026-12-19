@@ -73,7 +73,7 @@ invalid('fbd_timers',lambda s:s['blocks'][2].update(pt_ms=0))
 
 async def check():
     async with connect() as (session,call):
-        assert len((await session.list_tools()).tools)==153
+        assert len((await session.list_tools()).tools)==157
         assert (await call('demo_diagram_catalog'))['examples']==data
         for d in data.values():
             result=await call('demo_diagram_preview',spec=d['spec'])

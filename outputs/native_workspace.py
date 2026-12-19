@@ -193,3 +193,126 @@ def replace_text(rev,ids,find,replace,match_case):
         h=active(rev)
         with n.scratch(n.directory(rev),h['files']) as job:
             return dict(revision=rev,**propose(bundle(job,ids),find,replace,match_case))
+
+class Selection(p.Strict):
+    captions:list[er.Name]=Field(default_factory=list,max_length=80)
+    archives:list[er.Name]=Field(default_factory=list,max_length=12)
+    bands:list[er.Name]=Field(default_factory=list,max_length=12)
+    parameters:list[er.Name]=Field(default_factory=list,max_length=32)
+
+def report_set(rev,ids,snapshots):
+    unique(ids,25)
+    check(re.fullmatch('[a-f0-9]{32}',rev),'invalid revision')
+    if snapshots is None:
+        with store.editor_lock():
+            h=active(rev)
+            with n.scratch(n.directory(rev),h['files']) as job:
+                return [x['data'] for x in bundle(job,ids)]
+    check(len(snapshots)==len(ids) and len(json.dumps(snapshots,allow_nan=False))<=2000000,'snapshot size')
+    selected={v['report']:v for v in snapshots}
+    check(set(selected)==set(ids) and all(type(k)==int for k in selected),'snapshot IDs')
+    for v in snapshots:
+        check(v['revision']==rev and er.schema(v)==v['schema_id'],'snapshot revision or schema changed')
+    return [selected[k] for k in ids]
+
+def references(s):
+    # Recognize literal {source.column} expressions only. Never run expressions.
+    fields={}
+    issues=[]
+    refs=[]
+    unparsed=[]
+    for source in s['sources']:
+        for col in source['columns']:
+            k=source['name']+'.'+col['name']
+            if k in fields:issues.append(dict(code='duplicate_column',column=k))
+            fields[k]=col
+            if col['kind'] in ('MsArchiveBindedColumn','MsVariableColumn'):
+                if type(col.get('link'))!=int or col['link']<=0:
+                    issues.append(dict(code='unbound_column',column=k))
+    for comp in s['components']:
+        text=comp.get('text') or ''
+        if not text or comp.get('editable'):continue
+        check(type(text)==str and len(text)<=65536,'invalid formula text')
+        for match in re.finditer(r'\{([^{}]*)\}',text):
+            expr=match.group(1).strip()
+            if not re.fullmatch(r'[^\W\d]\w*\.[^\W\d]\w*',expr):
+                unparsed.append(comp['name'])
+                continue
+            col=fields.get(expr)
+            if col is None:
+                issues.append(dict(code='unresolved_reference',component=comp['name'],column=expr[:300]))
+            else:
+                refs.append(dict(component=comp['name'],column=expr,signal=col.get('link')))
+        if text.count('{')!=text.count('}') or ('{' not in text and '.' in text):
+            unparsed.append(comp['name'])
+    for band in s['bands']:
+        source=band['source']
+        if not source:continue
+        if not any(d['name']==source for d in s['sources']):
+            issues.append(dict(code='missing_band_source',band=band['name']))
+        try:conditions=er.conditions(s,band['name'])
+        except (p.ToolError,ValueError):
+            unparsed.append(band['name'])
+            continue
+        for cond in conditions:
+            name=source+'.'+cond.column
+            if name not in fields:issues.append(dict(code='missing_filter_column',band=band['name'],column=name))
+            else:refs.append(dict(band=band['name'],column=name,signal=fields[name].get('link')))
+    return dict(report=s['report'],issues=issues[:100],issue_count=len(issues),
+                uses=refs[:200],use_count=len(refs),unchecked=sorted(set(unparsed))[:80],
+                unchecked_count=len(set(unparsed)),truncated=len(issues)>100 or len(refs)>200 or len(set(unparsed))>80)
+
+def reference_check(rev,report,snapshot):
+    doc=report_set(rev,[report],None if snapshot is None else [snapshot])[0]
+    return dict(revision=rev,origin='editor' if snapshot is None else 'snapshot',
+                scope='Literal source.column cells and supported numeric band filters only',**references(doc))
+
+def transfer(rev,source,targets,selection,snapshots):
+    unique(targets,24)
+    picks=selection.model_dump()
+    check(any(picks.values()) and all(len(set(v))==len(v) for v in picks.values()),'select distinct settings')
+    src,*dest=report_set(rev,[source,*targets],snapshots)
+    check(not references(src)['issue_count'],'source has unresolved bindings')
+    edit=er.extract(src,**picks)
+    template=er.Patch.model_validate(edit)
+    proposed=[]
+    rows=[]
+    blocked=False
+    for doc in dest:
+        rid=doc['report']
+        status=dict(report=rid,changes=[])
+        rows.append(status)
+        if er.schema(doc)!=edit['schema_id']:
+            status['state']='incompatible'
+            blocked=True
+            continue
+        audit=references(doc)
+        status['unchecked']=audit['unchecked_count']
+        if audit['issue_count']:
+            status['state']='broken_bindings'
+            blocked=True
+            continue
+        try:
+            before=er.extract(doc,**picks)
+            for b in template.bands:
+                for c in b.filters:
+                    if c.parameter:
+                        existing=[v for v in doc['variables'] if v['name'].casefold()==c.parameter.casefold()]
+                        check(not existing or (len(existing)==1 and existing[0]['name']==c.parameter
+                              and existing[0]['editable'] and existing[0]['prompt']),'protected parameter')
+        except (p.ToolError,ValueError):
+            status['state']='protected'
+            blocked=True
+            continue
+        for field,names in picks.items():
+            for i,name in enumerate(names):
+                key=i if field in ('bands','archives') else name
+                old,new=before[field][key],edit[field][key]
+                if field=='archives' and not new.get('reset'):new={**old,**new}
+                if old!=new:status['changes'].append(dict(section=field,name=name,before=old,after=new))
+        status['state']='ready' if status['changes'] else 'unchanged'
+        if status['changes']:proposed.append(Target(report=rid,edit=template))
+    check(sum(len(x['changes']) for x in rows)<=240,'preview too large')
+    batch=Batch(targets=proposed).model_dump(exclude_none=True) if proposed and not blocked else None
+    return dict(revision=rev,source=source,origin='editor' if snapshots is None else 'snapshot',
+                targets=rows,blocked=blocked,batch=batch,next_step='native_report_batch_plan' if batch else None)

@@ -279,3 +279,106 @@ def export(revision,snapshot_id,format):
         if format in ('xlsx','both'):docs['xlsx']=workbook(data)
         if format in ('json','both'):docs['json']=raw
         return dict(revision=revision,snapshot_id=snapshot_id,files={k:p.write_artifact('proofs',k,b) for k,b in docs.items()})
+
+class ExpectedWire(p.Strict):
+    widget:w.Id
+    direction:Literal['display','command']
+    signal:w.Id
+    property:str=Field(min_length=1,max_length=160)
+    terminal:w.Id|None=None
+
+def check_wires(rows,expected):
+    findings=[]
+    providers={}
+    for x in rows:
+        if x['direction'] in ('broken','ambiguous'):
+            findings.append(dict(code=x['direction'],connection=x['id']))
+        if x['direction']=='display':
+            providers.setdefault(x['terminal'],set()).add(x['signal'])
+    for pin,signals in providers.items():
+        if len(signals)>1:findings.append(dict(code='multiple_providers',terminal=pin,signals=sorted(signals)))
+    checked=[]
+    for rule in expected:
+        matched=[x for x in rows if x['direction']==rule.direction and x['widget']==rule.widget and
+                 x['property']==rule.property and (rule.terminal is None or rule.terminal==x['terminal'])]
+        state=('missing' if not matched else 'ambiguous' if len(matched)!=1 else
+               'match' if rule.signal==matched[0]['signal'] else 'wrong_signal')
+        report=dict(expected=rule.model_dump(),state=state,connections=[x['id'] for x in matched],
+                    actual=sorted({x['signal'] for x in matched}))
+        checked.append(report)
+        if state!='match':findings.append(dict(code=state,expectation=len(checked)-1))
+    return dict(checked=checked,issues=findings,passed=not findings and bool(expected))
+
+def screen_data(q,screen):
+    types=dict(q('select name,typeid from types'))
+    exists=q('select typeid from items where itemid=?',screen)
+    check(exists and exists[0][0]==types.get('MasterSCADA.View.ViewDeclarationInObject'),'expected native screen')
+    own=types['Own']
+    links=q("""select first 513 edge.itemid,a.sourceid,b.targetid
+        from links base join items box on box.itemid=base.targetid and box.typeid=?
+        join links part on part.sourceid=box.itemid and part.typeid=?
+        join items edge on edge.itemid=part.targetid and edge.typeid=?
+        left join links a on a.targetid=edge.itemid and a.typeid=?
+        left join links b on b.sourceid=edge.itemid and b.typeid=?
+        where base.sourceid=? and base.typeid=? order by edge.itemid""",
+        types['MasterSCADA.View.Connections'],own,types['MasterSCADA.View.Connection'],
+        types['Scheme.InLink'],types['Scheme.OutLink'],screen,own)
+    check(len(links)<=512,'screen connection limit exceeded')
+    cache={}
+    def node(i):
+        if i not in cache:
+            check(len(cache)<4096,'screen traversal limit')
+            labels=q("""select first 2 t.name,substring(d."VALUE" from 1 for 160),
+                substring(r."VALUE" from 1 for 160),l.sourceid from items n join types t on t.typeid=n.typeid
+                left join propsstr d on d.itemid=n.itemid and d.typeid=?
+                left join propsstr r on r.itemid=n.itemid and r.typeid=?
+                left join links l on l.targetid=n.itemid and l.typeid=? where n.itemid=?""",
+                types['DisplayName'],types['RefName'],own,i)
+            cache[i]=labels[0] if len(labels)==1 else None
+        return cache[i]
+    def endpoint(i):
+        path=set()
+        widget=label=prop=None
+        j=i
+        while j and j!=screen:
+            if j in path or len(path)>=48:return None
+            path.add(j)
+            rec=node(j)
+            if not rec:return None
+            kind,name,ref,parent=rec
+            if i==j:prop=ref or name
+            if not widget and kind in ('MasterSCADA.View.ViewUsage','MasterSCADA.View.JournalUsage'):
+                widget=j
+                label=name or ref
+            if kind=='MasterSCADA.View.ViewDeclarationInObject':return None
+            if not widget and kind in ('MasterSCADA.Object','MasterSCADA.Program.ProgramST','MasterSCADA.Program.ProgramFBD','MasterSCADA.Program.ProgramLD'):break
+            j=parent
+        if not i:return None
+        return dict(id=i,widget=widget if j==screen else None,name=label,property=prop)
+    result=[]
+    counts=Counter(i for i,a,b in links)
+    for cid,src,dst in links:
+        a,b=endpoint(src),endpoint(dst)
+        row=dict(id=cid,source=src,target=dst,direction='broken')
+        if counts[cid]>1:row['direction']='ambiguous'
+        elif a and b:
+            if bool(a['widget'])!=bool(b['widget']):
+                pin,signal,direction=(a,b,'command') if a['widget'] else (b,a,'display')
+                row.update(widget=pin['widget'],name=pin['name'],property=pin['property'],terminal=pin['id'],
+                           signal=signal['id'],signal_name=signal['property'],direction=direction)
+            else:row['direction']='internal' if a['widget'] else 'other'
+        result.append(row)
+    return result
+
+def screen_wires(rev,screen,expected,offset,limit,read_db):
+    w.unique([screen])
+    check(0<=offset<=512 and 1<=limit<=100 and len(expected)<=64,'invalid screen bounds')
+    with store.editor_lock():
+        h=w.active(rev)
+        with n.scratch(n.directory(rev),h['files']) as job:
+            with read_db(next(n.directory(job).glob('*.fdb'))) as q:
+                rows=screen_data(q,screen)
+    return dict(revision=rev,screen=screen,total=len(rows),offset=offset,items=rows[offset:offset+limit],
+                more=offset+limit<len(rows),counts=dict(Counter(x['direction'] for x in rows)),
+                scope='Direct stored View.Connection edges only. Direction does not establish program behavior.',
+                **check_wires(rows,expected))

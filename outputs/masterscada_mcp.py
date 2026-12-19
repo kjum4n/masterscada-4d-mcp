@@ -1524,5 +1524,25 @@ def runtime_trend_review(tag:str,seconds:StrictInt=60,gap_ms:StrictInt=0,bins:St
     """Summarize archived values, code quality, extrema and time gaps in up to 60 buckets. Set gap_ms only when expected recording cadence is known. No interpolation."""
     return online.trend(tag,seconds,gap_ms,bins)
 
+@server.tool(annotations=READ_ONLY)
+def native_report_reference_check(expected_revision:str,report:StrictInt,snapshot:dict|None=None)->dict:
+    """Trace simple source.column text expressions and band conditions to linked signals. Use native_report_read output for optional offline analysis. No expression execution."""
+    return workspace.reference_check(expected_revision,report,snapshot)
+
+@server.tool(annotations=READ_ONLY)
+def native_report_template_preview(expected_revision:str,source:StrictInt,targets:list[StrictInt],selection:workspace.Selection,snapshots:list[dict]|None=None)->dict:
+    """Compare selected captions, archive parameters, numeric filters and variables with up to 24 targets. A blocked target suppresses the entire suggested batch. Never approves edits."""
+    return workspace.transfer(expected_revision,source,targets,selection,snapshots)
+
+@server.tool(annotations=READ_ONLY)
+def native_screen_bindings(expected_revision:str,screen:StrictInt,expected:list[inspect_native.ExpectedWire]|None=None,offset:StrictInt=0,limit:StrictInt=50)->dict:
+    """Read direct native screen connections and check up to 64 expected command/display routes. Optional terminal selects a specific pen or field. Checks span every returned page."""
+    return inspect_native.screen_wires(expected_revision,screen,expected or [],offset,limit,read_db)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_observation_review(rows:list[online.Observation],stale_ms:StrictInt=2000)->dict:
+    """Analyze up to 512 supplied observations of one synthetic signal without network access. Times are Unix ms. Do not substitute receipt time for unavailable source time. Disconnect starts a new evidence window."""
+    return online.replay(rows,stale_ms)
+
 if __name__=="__main__":
     report_clock.serve(server)
