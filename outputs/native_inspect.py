@@ -579,3 +579,119 @@ def screen_suggest(rev,screen,template_owner,candidate_owner,target_screen,read_
                 target=source if target_screen in (None,screen) else screen_data(q,target_screen)
     return dict(revision=rev,screen=screen,target_screen=target_screen or screen,
                 **suggest_pairs(source,target,template_owner,candidate_owner))
+
+class PopupExpected(p.Strict):
+    action:w.Id
+    source:w.Id
+    target:w.Id
+
+def popup_scope(i,parents):
+    seen=set()
+    previous=None
+    for _ in range(64):
+        if not i or i in seen:break
+        seen.add(i)
+        options=parents(i)
+        if len(options)!=1:break
+        kind,i=options[0]
+        if kind in ('MasterSCADA.HMI.ExternalLibrary','MasterSCADA.ExternalLibrary','MasterSCADA.ExternalLibrary.Main'):
+            return 'external_library'
+        if kind=='MasterSCADA.ProjectLibrary':return 'project_library'
+        if kind=='MasterSCADA.HMI.RootItem':
+            return 'project' if previous=='MasterSCADA.Objects' and not i else 'unknown'
+        previous=kind
+    return 'unknown'
+
+def popup_summary(rows,expected,source,target,offset,limit,source_scope='all'):
+    groups={}
+    for row in rows:groups.setdefault(row['action'],[]).append(row)
+    output=[]
+    scopes=Counter()
+    by_id={}
+    for i,items in groups.items():
+        item=dict(items[0])
+        if len(items)!=1:
+            item=dict(action=i,alternatives=len(items))
+            status='ambiguous'
+        elif not item['source'] or not item['event']:status='missing_owner'
+        elif item['event_type']!='MasterSCADA.View.MouseEvent':status='unsupported_event'
+        elif item['source_type'] not in ('MasterSCADA.View.ViewDeclarationUsage','MasterSCADA.View.ViewUsage'):
+            status='unsupported_source'
+        elif not item['parameter']:status='missing_window_parameter'
+        elif not item['connection'] or not item['target']:status='unresolved_target'
+        elif item['target_type'] not in ('MasterSCADA.View.ViewDeclarationUsage','MasterSCADA.View.ViewDeclarationInObject'):
+            status='unsupported_target'
+        elif item['source']==item['target']:status='self_reference'
+        else:status='linked'
+        item['status']=status
+        by_id[i]=item
+        scope_set={x['source_scope'] for x in items}
+        scopes[next(iter(scope_set)) if len(scope_set)==1 else 'mixed']+=1
+        if any((source_scope=='all' or x['source_scope']==source_scope) and
+               (source is None or x['source']==source) and (target is None or x['target']==target) for x in items):
+            output.append(item)
+    checks=[]
+    for rule in expected:
+        row=by_id.get(rule.action)
+        if not row:result='missing_action'
+        elif row['status']!='linked':result=row['status']
+        elif row['source']!=rule.source:result='wrong_source'
+        elif row['target']!=rule.target:result='wrong_target'
+        else:result='match'
+        checks.append(dict(action=rule.action,result=result))
+    return dict(total=len(groups),scope_counts=dict(scopes),source_scope=source_scope,selected=len(output),items=output[offset:offset+limit],more=offset+limit<len(output),
+                counts=dict(Counter(x['status'] for x in output)),checks=checks,
+                expectations_met=all(r['result']=='match' for r in checks) if checks else None,
+                scope='Stored OpenDialog actions including library declarations. Expected IDs checked across all rows. No runtime click, inheritance resolution or execution.')
+
+def popup_inventory(q):
+    types=dict(q("select name,typeid from types"))
+    if 'MasterSCADA.View.Action.OpenDialog' not in types:return []
+    own=types['Own']
+    rows=q("""select first 1025 a.itemid,e.itemid,et.name,src.itemid,st.name,p.itemid,c.itemid,target.itemid,tt.name
+from items a
+left join links ev on ev.targetid=a.itemid and ev.typeid=?
+left join items e on e.itemid=ev.sourceid left join types et on et.typeid=e.typeid
+left join links events on events.targetid=e.itemid and events.typeid=?
+left join links holder on holder.targetid=events.sourceid and holder.typeid=?
+left join items src on src.itemid=holder.sourceid left join types st on st.typeid=src.typeid
+left join links paramlink on paramlink.sourceid=a.itemid and paramlink.typeid=? and exists
+(select 1 from propsnum def where def.itemid=paramlink.targetid and def.typeid=? and def."VALUE"=1)
+left join items p on p.itemid=paramlink.targetid and p.typeid=?
+left join links sink on sink.targetid=p.itemid and sink.typeid=?
+left join items c on c.itemid=sink.sourceid and c.typeid=?
+left join links pin on pin.targetid=c.itemid and pin.typeid=?
+left join items target on target.itemid=pin.sourceid left join types tt on tt.typeid=target.typeid
+where a.typeid=? order by a.itemid""",own,own,own,own,types['DefId'],types['MasterSCADA.View.Param'],
+        types['Scheme.OutLink'],types['MasterSCADA.View.Connection'],types['Scheme.InLink'],types['MasterSCADA.View.Action.OpenDialog'])
+    check(len(rows)<=1024,'too many popup actions')
+    names={}
+    def text(i,kind):
+        if not i or kind not in types:return None
+        key=i,kind
+        if key not in names:
+            props=q('select first 2 substring("VALUE" from 1 for 120) from propsstr where itemid=? and typeid=?',i,types[kind])
+            names[key]=props[0][0] if len(props)==1 else None
+        return names[key]
+    parent_cache={}
+    def parents(i):
+        if i not in parent_cache:
+            check(len(parent_cache)<8192,'too many popup owners')
+            parent_cache[i]=q("""select first 2 t.name,l.sourceid from items i join types t on t.typeid=i.typeid
+left join links l on l.targetid=i.itemid and l.typeid=? where i.itemid=?""",own,i)
+        return parent_cache[i]
+    return [dict(source_scope=popup_scope(src,parents),target_scope=popup_scope(dst,parents),action=a,event=e,event_type=et,source=src,source_type=st,parameter=param,
+        connection=conn,target=dst,target_type=dt,source_label=text(src,'DisplayName'),
+        target_label=text(dst,'DisplayName'),event_subtype=text(e,'SubTypeName')) for a,e,et,src,st,param,conn,dst,dt in rows]
+
+def popup_routes(rev,source,target,expected,offset,limit,read_db,source_scope='all'):
+    check(0<=offset<=1024 and 1<=limit<=100 and len(expected)<=64,'invalid popup selection')
+    if expected:w.unique([x.action for x in expected])
+    for selected in (source,target):
+        if selected is not None:w.unique([selected])
+    with store.editor_lock():
+        h=w.active(rev)
+        with n.scratch(n.directory(rev),h['files']) as job:
+            with read_db(next(n.directory(job).glob('*.fdb'))) as q:
+                rows=popup_inventory(q)
+    return dict(revision=rev,**popup_summary(rows,expected,source,target,offset,limit,source_scope))

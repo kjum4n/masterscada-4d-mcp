@@ -1737,7 +1737,7 @@ runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_ala
 native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
 native_report_catalog native_report_read native_report_sources native_report_binding_check native_report_reference_check native_report_filter_review native_report_compare native_report_audit
-native_screen_bindings native_screen_pair_suggest native_screen_pattern_preview native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
+native_screen_bindings native_popup_routes native_screen_pair_suggest native_screen_pattern_preview native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
 modbus_map_check modbus_map_compare modbus_table_review modbus_readdress_preview""".split()
 }
 
@@ -1827,6 +1827,13 @@ def native_report_filter_review(expected_revision:str,report:StrictInt,band:str,
 def runtime_filter_preview(signal:StrictInt,conditions:list[online.NumericCondition],seconds:StrictInt=60)->dict:
     """Apply one numeric AND selection from native_report_filter_review.runtime_arguments to recent approved raw archive samples. No interpolation, rendering or report changes. Empty result has no sum."""
     return online.filter_preview(signal,conditions,seconds)
+
+@server.tool(annotations=READ_ONLY)
+def native_popup_routes(expected_revision:str,source:StrictInt|None=None,target:StrictInt|None=None,
+                        source_scope:Literal['all','project','project_library','external_library','unknown']='all',
+                        expected:list[inspect_native.PopupExpected]|None=None,offset:StrictInt=0,limit:StrictInt=50)->dict:
+    """Inspect direct OpenDialog links from stored mouse events. Includes library declarations. Filter by source_scope to separate them. Filter by source or target IDs and optionally check expected action/source/target triples. Does not click or invoke actions."""
+    return inspect_native.popup_routes(expected_revision,source,target,expected or [],offset,limit,read_db,source_scope)
 
 if __name__=="__main__":
     main()
