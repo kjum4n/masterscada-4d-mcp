@@ -46,7 +46,7 @@ partial class Probe{
             Guard(x?.ItemType.TypeName==type,"unknown Examples library type");
             return x;
         }
-        foreach(var d in new[]{("trend",8732,"MasterSCADA.View.ViewType",UsageType),("journal",7744,"MasterSCADA.View.JournalType",JournalUse)}){
+        foreach(var d in new[]{("trend",request.seed_analog?6784:8732,"MasterSCADA.View.ViewType",UsageType),("journal",7744,"MasterSCADA.View.JournalType",JournalUse)}){
             var prototype=Template(d.Item2,d.Item3);
             using var tx=verify?null:root.ProjectInstance.ActionManager.CreateTransaction("Bench widget");
             var widget=verify?Find(elements,d.Item1,d.Item4):ViewService.InsertControl(win,prototype);
@@ -57,6 +57,20 @@ partial class Probe{
                 tx.Commit();
             }
             CheckReference(widget,prototype);
+            if(!verify && d.Item1=="trend" && request.seed_pens){
+                using var make=root.ProjectInstance.ActionManager.CreateTransaction("Synthetic test pens");
+                var arr=InSAT.Framework.Core.Services.Item.PropertiesSet.ConditionalDescriptor.GetOrCreateLocalItem(widget,"PensData");
+                Guard(arr!=null,"no PensData");
+                foreach(var name in request.seed_analog?new[]{"Level","Raw","Mirror"}:new[]{"Fault","Low","Mid"}){
+                    var sig=Signal(root,new[]{"ProcessBench",name});
+                    var pen=arr.ManagementService.InsertChild(SchemeTypes.ArrayField);
+                    Guard(pen!=null,"no pen");
+                    var pin=RefField(pen);
+                    Guard(CreateViewLinkService.Connect(pin,sig,true,null,true,false),"pen wire");
+                    Guard(PenSource(PenInput(pin))?.Id==sig.Id,"pen reference");
+                }
+                make.Commit();
+            }
             Add(d.Item1,widget);
         }
         using(var tx=verify?null:root.ProjectInstance.ActionManager.CreateTransaction("Bench archive")){

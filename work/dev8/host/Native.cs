@@ -21,7 +21,7 @@ using MasterSCADA.Scheme.Services.ValueType;
 
 using MasterSCADA.Scheme.Services;
 using MasterSCADA.Scheme.Types;
-record NativeReq(string job,long id,long target,string value,string expected,long[] programs=null,Alter[] operations=null,LogicQuery logic=null,AssetReq assets=null,PeriodRequest period=null,MatrixRequest matrix=null,ExistingRequest existing=null,ExistingRequest[] bundle=null,bool tolerate=false,DesignRequest design=null);
+record NativeReq(string job,long id,long target,string value,string expected,long[] programs=null,Alter[] operations=null,LogicQuery logic=null,AssetReq assets=null,PeriodRequest period=null,MatrixRequest matrix=null,ExistingRequest existing=null,ExistingRequest[] bundle=null,bool tolerate=false,DesignRequest design=null,PenChange pen_change=null);
 partial class Probe {
     static object Native(string bin,string lab){
         var r=JsonSerializer.Deserialize<NativeReq>(Console.In.ReadToEnd());
@@ -34,6 +34,11 @@ partial class Probe {
         var service=store.StoreService;
         using var project=service.OpenProject();
         Guard(project.Name==name && !service.OpenedAsReadOnly,"project state");
+        if(r.pen_change!=null){
+            var result=ResizePen(project.RootItem,r.pen_change);
+            service.SaveProject();
+            return result;
+        }
         if(r.design!=null){
             var result=DesignStep(project.RootItem,r.design,out var modified);
             if(modified)service.SaveProject();

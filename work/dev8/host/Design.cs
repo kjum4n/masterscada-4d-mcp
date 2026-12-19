@@ -24,7 +24,7 @@ using MasterSCADA.Scheme.Types;
 
 using System.Text.RegularExpressions;
 record DesignNode(long id,string kind,Dictionary<string,JsonElement> fields);
-record DesignRequest(DesignNode[] items,bool allow_library=false,bool allow_shared=false,bool allow_driver=false,bool allow_rebind=false,long trend_id=0);
+record DesignRequest(DesignNode[] items,bool allow_library=false,bool allow_shared=false,bool allow_driver=false,bool allow_rebind=false,long trend_id=0,bool seed_pens=false,bool seed_analog=false);
 partial class Probe {
     const string AlarmUse="MasterSCADA.AlarmUsage", HistoryType="MasterSCADA.ArchiveTemplate",
         Channel="MasterSCADA.System.Channel",JournalUse="MasterSCADA.View.JournalUsage";
@@ -151,7 +151,7 @@ partial class Probe {
             var trend=root.ProjectInstance.ItemById(req.trend_id,RequestMode.WaitRequest);
             Guard(trend!=null && DesignKind(trend)=="trend","expected trend");
             var data=trend.Childs.Single(c=>c.ItemType.TypeName=="MasterSCADA.View.ViewUsageParameters").Childs.Single(c=>c.RefName=="PensData");
-            req=req with{items=data.Childs.Where(IsPen).Select(c=>new DesignNode(c.Id,"pen",null)).ToArray()};
+            req=req with{items=data.Childs.Where(IsPen).OrderBy(c=>c.SiblingIndex).Select(c=>new DesignNode(c.Id,"pen",null)).ToArray()};
             if(req.items.Length==0){changed=false;return Array.Empty<object>();}
         }
         Guard(req.items.Length is >=1 and <=48 && req.items.Select(i=>i.id).Distinct().Count()==req.items.Length,"design selection");

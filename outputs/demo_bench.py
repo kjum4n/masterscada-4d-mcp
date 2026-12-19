@@ -55,7 +55,7 @@ def evaluate(rows,phases,options):
     return dict(passed=all(e['passed'] for e in events),checks=events,samples=len(observed),
                 modes=sorted({e.get('mode','missing') for e in events}),checked_scans=sum(b-a+1 for a,b in phases.values()))
 
-def run(store,folder,outputs,phases,options,*,judge=None):
+def run(store,folder,outputs,phases,options,*,judge=None,diagnostics=False):
     from mcp.server.mcpserver.exceptions import ToolError
     import importlib.util
     if not importlib.util.find_spec('psutil'):raise ToolError('Optional dependency psutil is missing')
@@ -69,6 +69,12 @@ def run(store,folder,outputs,phases,options,*,judge=None):
         if not f.exists():f=base/name
         shutil.copyfile(store.local(f),root/'sbin'/name)
     shutil.copyfile(store.local(base/'nginx/conf/fastcgi_params'),root/'conf/fastcgi_params')
+    methods='GetState|Login|CreateDataSubscription|CreateMonitoredDataItems|PublishData'
+    if diagnostics:
+        if __package__:from . import runtime_online
+        else:import runtime_online
+        runtime_online.profile()
+        methods='|'.join(sorted(runtime_online.METHODS))
     (root/'conf/local.conf').write_text("""pid logs/nginx.pid;
 error_log logs/error.log;
 events { worker_connections 32; }
@@ -78,7 +84,7 @@ http {
  server {
   listen 127.0.0.1:8045;
   server_name 127.0.0.1;
-  location ~ ^/Methods/(GetState|Login|CreateDataSubscription|CreateMonitoredDataItems|PublishData)$ {
+  location ~ ^/Methods/(METHODS)$ {
    fastcgi_pass fcgi_backend;
    fastcgi_keep_conn on;
    fastcgi_param PATH_INFO /$1;
@@ -87,7 +93,7 @@ http {
   location / { return 404; }
  }
 }
-""",encoding='ascii')
+""".replace('METHODS',methods),encoding='ascii')
     info=json.loads((root/'cfg/ProjInfo.json').read_bytes())
     cfg=dict(version=info['VersionEditsInfo']['ProjectVersion'],outputs=outputs,end=phases['finish'][1],
              config_hash=hashlib.sha256((root/'cfg/config.bin').read_bytes()).hexdigest())

@@ -126,7 +126,7 @@ def operate(rev,ids=None,batch=None,plan_id=None):
                 reopened=call(with_query)
                 check(reopened==[dict(x,before=x['after']) for x in rows],'design or link mismatch on reopen')
                 if plan_id is not None:
-                    n.publish(job,head['rows'],rev)
+                    n.publish(job,head['rows'],rev,design_summary=summarize(diff))
                     saved=True
             return dict(revision=job if saved else rev,parent_revision=rev,plan_id=token,changes=diff,
                         items=detail(rows),saved=saved,verified=True,checked_links=sum(len(r['links']) for r in rows))
@@ -456,3 +456,53 @@ def address_preview(rev,ids,prefix,replacement):
     rows=operate(rev,ids=ids)['items']
     return dict(revision=rev,batch=rewrite(rows,prefix,replacement),
         instructions='Only selected channels were checked. Review target addresses, set allow_driver=true and use native_design_plan.')
+
+def summarize(changes):
+    """Only counts and public schema keys. Never store raw values in the revision log."""
+    from datetime import datetime,timezone
+    fields={}
+    for x in changes:
+        kind=x['kind']
+        key=x['field']
+        check(key in RULES[kind] or (kind=='pen' and key in ('append','remove')),'unknown summary field')
+        group=fields.setdefault(kind,{})
+        group[key]=group.get(key,0)+1
+    return dict(utc=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                objects=len({x['id'] for x in changes}),fields=fields)
+
+def journal_entry(h):
+    from datetime import datetime
+    out=dict(revision=h['revision'],parent=h['parent'],recorded=False)
+    check(h['parent'] is None or (type(h['parent'])==str and re.fullmatch('[a-f0-9]{32}',h['parent'])),'invalid parent')
+    if 'design_summary' not in h:return out
+    s=h['design_summary']
+    check(type(s)==dict and set(s)=={'utc','objects','fields'} and type(s['utc'])==str and len(s['utc'])==20
+          and type(s['objects'])==int and 1<=s['objects']<=48 and type(s['fields'])==dict and s['fields'],'invalid summary')
+    try:stamp=datetime.strptime(s['utc'],'%Y-%m-%dT%H:%M:%SZ')
+    except ValueError:raise p.ToolError('Invalid summary date') from None
+    total=0
+    for name,group in s['fields'].items():
+        check(name in RULES and type(group)==dict and group,'invalid summary kind')
+        for field,count in group.items():
+            check((field in RULES[name] or (name=='pen' and field in ('append','remove'))) and type(count)==int and 1<=count<=s['objects'],'invalid summary count')
+            total+=count
+    check(s['objects']<=total<=s['objects']*20,'invalid summary total')
+    return dict(out,recorded=True,utc=stamp.strftime('%Y-%m-%dT%H:%M:%SZ'),objects=s['objects'],changes=total,fields=s['fields'])
+
+def journal(rev,limit=12):
+    check(type(limit)==int and 1<=limit<=32,'journal limit 1..32')
+    with store.editor_lock():
+        h=w.active(rev)
+        guid=w.info(h)['project_guid']
+        entries=[]
+        seen=set()
+        while h:
+            key=h['revision']
+            check(key not in seen,'history cycle')
+            seen.add(key)
+            check(w.info(h)['project_guid']==guid,'different project')
+            entries.append(journal_entry(h))
+            if not h['parent'] or len(entries)==limit:break
+            h=w.receipt(h['parent'])[0]
+        check(h['parent'] not in seen,'history cycle')
+        return dict(revision=rev,entries=entries,earlier=h['parent'],scope='Active ancestry only. Missing summaries are legacy or non-design revisions. No raw values or item IDs.')

@@ -1457,5 +1457,51 @@ def native_alarm_test(expected_revision:str,alarm:StrictInt)->dict:
     """Replay one existing alarm's static priority on a separate imitation fixture. Verify event history by ID, timestamps, test text and severity. No project code or live tags."""
     return design.alarm_test(expected_revision,alarm)
 
+if __package__:from . import pen_preview
+else:import pen_preview
+
+@server.tool(annotations=READ_ONLY)
+def native_pen_preview(expected_revision:str,trend:StrictInt,edits:list[pen_preview.Patch],snapshot:pen_preview.Snapshot|None=None)->dict:
+    """Preview edits on 1..48 pens of one trend. Optional snapshot is a native_trend_pens result for a zero-copy offline preview. Check previous values with expected. A conflict suppresses the whole batch. This never approves or applies edits."""
+    return pen_preview.preview(expected_revision,trend,edits,snapshot)
+
+@server.tool(annotations=READ_ONLY)
+def native_design_journal(expected_revision:str,limit:StrictInt=12)->dict:
+    """Read design summaries for the active revision and its parents, newest first. Up to 32 revisions, UTC, field counts only. Does not open the editor."""
+    return design.journal(expected_revision,limit)
+
+@server.tool(annotations=READ_ONLY)
+def native_pen_resize_plan(expected_revision:str,change:pen_preview.Resize)->dict:
+    """Try appending one local BOOL or REAL/LREAL source to a matching trend, or removing its last simple pen with an exact source and pen ID. Save and verify in a temporary copy."""
+    return pen_preview.resize(expected_revision,change)
+
+@server.tool()
+def native_pen_resize_apply(expected_revision:str,change:pen_preview.Resize,plan_id:str)->dict:
+    """Repeat the verified size change and publish a local revision only after confirming every adjacent pen and tracked binding. No deployment."""
+    return pen_preview.resize(expected_revision,change,plan_id)
+
+if __package__:from . import runtime_online as online
+else:import runtime_online as online
+
+@server.tool(annotations=READ_ONLY)
+def runtime_status()->dict:
+    """Check the pinned local imitation Runtime and list configured aliases. Disabled by default."""
+    return online.status()
+
+@server.tool(annotations=READ_ONLY)
+def runtime_read(tags:list[str],samples:StrictInt=1,stale_ms:StrictInt=2000)->dict:
+    """Read 1..16 approved aliases from an isolated local Runtime. Up to 12 recent changes per tag, stop when one reaches samples. Missing quality is unknown. No writes."""
+    return online.read(tags,samples,stale_ms)
+
+@server.tool(annotations=READ_ONLY)
+def runtime_active_alarms()->dict:
+    """Read active notifications reported during refresh on the pinned local fixture. Never acknowledges an alarm."""
+    return online.alarms()
+
+@server.tool(annotations=READ_ONLY)
+def runtime_history(tag:str,seconds:StrictInt=30,limit:StrictInt=100)->dict:
+    """Read raw archived samples for a pinned alias on the local fixture. Last 1..300 seconds, up to 500 points in the first server page. Check truncated."""
+    return online.history(tag,seconds,limit)
+
 if __name__=="__main__":
     report_clock.serve(server)

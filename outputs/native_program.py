@@ -50,10 +50,11 @@ def head():
     check(re.fullmatch('[0-9a-f]{32}',rev) and store.local(root/(rev+'.json')).read_bytes()==raw,'receipt mismatch')
     return data
 
-def publish(job,rows,parent=None):
+def publish(job,rows,parent=None,*,design_summary=None):
     folder=directory(job)
     meta=ET.parse(folder/'info.xml')
     data=dict(revision=job,files=manifest(folder),rows=rows,parent=parent)
+    if design_summary is not None:data['design_summary']=design_summary
     if parent:
         h=head()
         check(h['revision']==parent,'stale revision')
@@ -63,10 +64,37 @@ def publish(job,rows,parent=None):
         check(data['files'].keys()==h['files'].keys() and
               all(h['files'][k]==v for k,v in data['files'].items() if k.startswith('Res/')),'resources changed')
     else:check(not os.path.lexists(root/'active.json'),'already staged')
-    store.write_new(root/(job+'.json'),json.dumps(data))
+    # The pointer is the only commit point. An abandoned receipt would keep
+    # scratch() from reclaiming a full project copy after a failed commit.
+    payload=json.dumps(data).encode('ascii')
+    check(len(payload)<=32*1024**2,'receipt too large')
+    receipt=root/(job+'.json')
+    pointer=root/'active.json'
     tmp=root/(uuid.uuid4().hex+'.tmp')
-    store.write_new(tmp,json.dumps(data))
-    os.replace(tmp,root/'active.json')
+    owned=[]
+    try:
+        for path in (tmp,receipt):
+            with path.open('xb') as out:
+                owned.append(path)
+                out.write(payload)
+                out.flush()
+                os.fsync(out.fileno())
+            check(store.local(path).read_bytes()==payload,'receipt verification failed')
+        if parent:check(head()==h,'revision changed during commit')
+        else:check(not os.path.lexists(pointer),'already staged')
+        os.replace(tmp,pointer)
+    except BaseException:
+        # Never remove a receipt once the new pointer has become visible,
+        # including an interruption immediately after the rename.
+        for path in owned:
+            if not os.path.lexists(path):continue
+            if path==receipt and os.path.lexists(pointer):
+                try:
+                    if json.loads(store.local(pointer).read_bytes())['revision']==job:continue
+                except (OSError,ValueError,KeyError,TypeError,ToolError):
+                    continue
+            store.local(path).unlink()
+        raise
     return data
 
 @contextmanager
