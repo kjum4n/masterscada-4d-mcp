@@ -7,7 +7,7 @@ import masterscada_mcp as ms
 import client
 s=ms.store
 async def run(rev,screen):
-    async with client.connect() as (_,call):
+    async with client.connect(profile='review') as (_,call):
         data=await call('native_screen_bindings',expected_revision=rev,screen=screen,limit=100)
         print(data['counts'],len(data['issues']),flush=True)
         assert data['counts']==dict(display=16,command=10)

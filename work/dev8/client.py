@@ -10,8 +10,8 @@ entry=here.parents[1]/'outputs'/'masterscada_mcp.py'
 
 
 @asynccontextmanager
-async def connect():
-    params=StdioServerParameters(command=sys.executable,args=[str(entry)],env={**os.environ,'PYTHONIOENCODING':'utf-8'})
+async def connect(profile=None):
+    params=StdioServerParameters(command=sys.executable,args=[str(entry)]+([] if profile is None else ['--profile',profile]),env={**os.environ,'PYTHONIOENCODING':'utf-8'})
     async with stdio_client(params) as (r,w):
         async with ClientSession(r,w) as session:
             await session.initialize()
@@ -26,4 +26,3 @@ async def connect():
                     raise RuntimeError(value)
                 return json.loads(value)
             yield session,call
-

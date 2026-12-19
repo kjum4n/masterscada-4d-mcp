@@ -1723,5 +1723,39 @@ def native_trend_review(expected_revision:str,trend:StrictInt,screen:StrictInt|N
     """Review direct pen sources, color collisions, visibility and manual axis ranges. Optionally supply the owning screen ID to cross-check stored archive settings."""
     return pen_preview.review(expected_revision,trend,screen,read_db)
 
+# Deliberately explicit. Newly added tools are never exposed in a restricted profile by default.
+LIMITED_TOOLS={
+    'runtime':"""runtime_status runtime_read runtime_active_alarms runtime_history
+runtime_watch runtime_alarm_trace runtime_history_page runtime_trend_review
+runtime_observation_review runtime_archive_catalog runtime_trend_set runtime_metrics
+runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archive_totals
+runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
+runtime_scale_check""".split(),
+    'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
+native_programs native_read native_algorithm_read native_algorithm_diagnose native_object_library native_dependencies native_library native_library_browse
+native_project_scan native_signal_impact native_history native_design_catalog native_design_read native_design_schema native_design_journal
+native_report_catalog native_report_read native_report_sources native_report_binding_check native_report_reference_check native_report_compare native_report_audit
+native_screen_bindings native_screen_template_check native_trend_pens native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
+modbus_map_check modbus_map_compare modbus_table_review modbus_readdress_preview""".split()
+}
+
+def limited_server(profile):
+    selected=LIMITED_TOOLS[profile]
+    service=MCPServer('masterscada_'+profile,version=store.VERSION)
+    for name in selected:
+        service.add_tool(globals()[name],annotations=READ_ONLY)
+    return service
+
+def main():
+    import argparse
+    parser=argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument('--profile',choices=('full',*LIMITED_TOOLS),default='full')
+    options=parser.parse_args()
+    if options.profile=='full':
+        report_clock.serve(server)
+    else:
+        # No report scheduler or revision-changing tools in either reduced stdio service.
+        limited_server(options.profile).run()
+
 if __name__=="__main__":
-    report_clock.serve(server)
+    main()

@@ -43,7 +43,7 @@ def main():
 
 async def exercise(folder,outputs):
     with ThreadPoolExecutor(max_workers=1) as executor:
-        async with connect() as (_,call):
+        async with connect(profile='runtime') as (_,call):
             def start(root,stop,judge):
                 work=executor.submit(d.n.demo_bench.run,store,root,outputs,{'finish':[0,stop]}, {},
                                      judge=judge,diagnostics=True)
