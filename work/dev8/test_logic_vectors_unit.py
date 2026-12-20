@@ -38,6 +38,28 @@ bad=copy.deepcopy(fbd)
 bad['edges'][0]['modifier']='Inverse'
 reject(bad)
 from native_inspect import VectorPair
+import logic_trace as trace
+from xml.etree.ElementTree import fromstring
+for graph in (ld,fbd):
+    for row in v.vectors(graph)[0]['vectors']:
+        out=trace.explain(graph,row['inputs'],row['previous'],True)
+        assert out['result']==row['expected'] and out['check_scan']==row['check_scan']
+        assert fromstring(out['svg']).tag.endswith('svg')
+        assert out['steps'][-1]['result']==out['result']
+        if graph is ld:
+            assert out['steps'][1]['value']==row['previous']
+            assert out['steps'][2]['kind']=='merge' and out['steps'][3]['closed']==(not row['inputs']['InputB'])
+        else:assert out['steps'][0]['operation']=='XOR'
+for graph,values,previous in [(ld,{'InputA':True,'InputB':False},None),(ld,{},True),
+                              (fbd,{'InputA':True,'InputB':False},False),(fbd,{'InputA':True,'InputB':0},None)]:
+    try:trace.explain(graph,values,previous)
+    except v.n.ToolError:pass
+    else:raise AssertionError('ambiguous inputs')
+bad=copy.deepcopy(ld)
+bad['pins'][0]['name']='<script>&'
+svg=trace.explain(bad,dict(InputA=True,InputB=False),False,True)['svg']
+assert '<script>' not in svg and '&lt;script&gt;' in svg
+print('PASS path state, self-hold, branch merge, gate inputs, optional escaping and exact scan mapping')
 assert table['influence']['InputB']['forced_output']=={'true':False}
 assert table['influence']['InputB']['lowered']==3
 left=v.vectors(fbd)[0]

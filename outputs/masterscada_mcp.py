@@ -1749,7 +1749,7 @@ runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archiv
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
 runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_archive_paths runtime_quality_review runtime_state_summary runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_alarm_journal runtime_trend_table runtime_period_preview runtime_change_preview runtime_matrix_preview""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
-native_programs native_read native_diagram_compare native_logic_vectors native_logic_compare native_sequence_plan native_algorithm_read native_algorithm_diagnose native_object_library native_instance_link_plan native_instance_settings_preview native_dependencies native_library native_library_browse
+native_programs native_read native_diagram_compare native_logic_vectors native_logic_trace native_logic_compare native_sequence_plan native_algorithm_read native_algorithm_diagnose native_object_library native_instance_link_plan native_instance_settings_preview native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history archive_overview archive_items archive_instance_verify archive_flow_split archive_duty_report archive_trend_set archive_event_journal archive_event_cycles archive_event_thresholds archive_event_context archive_event_report native_journal_review native_archive_template_plan native_design_catalog native_design_read native_design_schema native_design_journal
 native_report_catalog native_report_read native_report_sources native_report_processing_check native_report_binding_check native_report_reference_check native_report_filter_review native_report_compare native_report_audit
 native_screen_report_check native_screen_bindings native_screen_route_diff native_screen_owner_check native_popup_routes native_screen_pair_suggest native_screen_pattern_preview native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_pen_theme native_instance_archive_map native_template_archives native_pen_axis_preview native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
@@ -1764,7 +1764,7 @@ EDITOR_TOOLS={
     'logic':_COMMON_OFFLINE+"""demo_rollback demo_st_catalog demo_st_plan demo_st_apply demo_st_inspect demo_st_verify
 demo_diagram_catalog demo_diagram_preview demo_fbd_plan demo_lad_plan demo_diagram_apply demo_diagram_inspect demo_diagram_verify
 demo_block_create_plan demo_block_list demo_block_patch_plan demo_block_patch_apply
-native_programs native_read native_diagram_compare native_logic_vectors native_logic_compare native_sequence_plan native_edit_plan native_edit_apply native_patch_plan native_layout_plan native_patch_apply
+native_programs native_read native_diagram_compare native_logic_vectors native_logic_trace native_logic_compare native_sequence_plan native_edit_plan native_edit_apply native_patch_plan native_layout_plan native_patch_apply
 native_enum_plan native_enum_apply native_library native_library_browse native_algorithm_read native_algorithm_diagnose native_algorithm_plan native_algorithm_apply""".split(),
     'objects':_COMMON_OFFLINE+"""native_object_library native_object_plan native_object_apply
 native_archive_template_plan native_archive_template_apply native_instance_link_plan native_instance_link_apply native_template_defaults_plan native_template_defaults_apply native_instance_archive_map native_template_archives native_template_archive_plan native_template_archive_apply native_instance_settings_preview native_equipment_screen native_equipment_panel_plan native_equipment_panel_apply
@@ -1789,7 +1789,7 @@ native_modbus_map modbus_map_check modbus_map_compare modbus_readdress_preview m
 }
 
 BENCH_TOOLS="""bench_preflight demo_doctor native_programs native_read native_diagram_compare
-native_logic_vectors native_logic_compare native_sequence_plan native_logic_test native_sequence_test""".split()
+native_logic_vectors native_logic_trace native_logic_compare native_sequence_plan native_logic_test native_sequence_test""".split()
 
 def limited_server(profile):
     import asyncio
@@ -2219,6 +2219,16 @@ def archive_flow_export(archive:str,archive_sha256:str,period:periods.Period,pai
                         report_id:str,format:Literal['both','pdf','xlsx']='both')->dict:
     """Export a reviewed flow split with signed amounts, joint coverage and calculation parameters. Repeat the arguments and report_id from archive_flow_split."""
     return archive_duty.export(archive,archive_sha256,period,pairs,report_id,format,flow=True)
+
+@server.tool(annotations=READ_ONLY)
+def native_logic_trace(expected_revision:str,program_id:StrictInt,inputs:dict[str,StrictBool],
+                       previous:StrictBool|None=None,svg:StrictBool=False)->dict:
+    """Explain one supported BOOL transition without execution. Use input aliases from native_logic_vectors. Pass previous only for self-hold. Optional static SVG shows branch power or gate operands."""
+    if __package__:from . import logic_trace
+    else:import logic_trace
+    data=native.action('read',expected_revision,program_id)
+    graph=data.pop('diagram')
+    return dict(data,**logic_trace.explain(graph,inputs,previous,svg))
 
 if __name__=="__main__":
     main()

@@ -24,11 +24,20 @@ async def run(rev,ids):
                 expected=(inputs['StartA'] or inputs['StartB'] or bool(vector['previous'])) and not inputs['Fault']
                 assert vector['expected']==expected
             print('PASS truth table',table['language'],len(table['vectors']),flush=True)
+            from xml.etree.ElementTree import fromstring
+            low=dict.fromkeys([p['alias'] for p in table['input_pins']],False)
+            trace=await call('native_logic_trace',**args,inputs=low,previous=True if i==0 else None,svg=True)
+            assert trace['result']==(i==0) and trace['steps'][-1]['result']==trace['result']
+            assert fromstring(trace['svg']).tag.endswith('svg')
+            assert any(s['kind']==('merge' if i==0 else 'gate') for s in trace['steps'])
+            print('PASS logic trace',trace['language'],trace['result'],len(trace['steps']),flush=True)
             if '--runtime' in sys.argv:
                 proof=await call('native_logic_test',**args,exhaustive=True)
                 out=proof['runtime']
                 assert proof['compiled'] and not proof['source_project_executed'] and out['stopped'] and not out['tag_writes']
                 assert out['passed'] and out['passed_count']==table['checks'],out
+                observed=[x['actual'] for x in out['checks'] if x['scan']==trace['check_scan']]
+                assert observed==[trace['result']]
                 print('PASS exhaustive isolated Runtime',table['language'],out['passed_count'],flush=True)
         result=await call('native_logic_compare',expected_revision=rev,left_program=ids[0],right_program=ids[1])
         assert result['cases']==16 and result['differing']==1 and result['true_to_false']==1

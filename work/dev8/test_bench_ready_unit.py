@@ -28,7 +28,7 @@ async def session():
     os.environ.pop('MS4D_TRUSTED_TEST_HOST',None)
     async with connect(profile='bench') as (client,call):
         items=(await client.list_tools()).tools
-        assert len(items)==len(ms.BENCH_TOOLS)==10
+        assert len(items)==len(ms.BENCH_TOOLS)==11
         assert {i.name for i in items if not (i.annotations and i.annotations.read_only_hint)}=={'native_sequence_test','native_logic_test'}
         result=await call('bench_preflight')
         assert result['blockers']==['opt_in'] and not result['started'] and not result['preflight_passed']
