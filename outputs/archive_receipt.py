@@ -92,3 +92,59 @@ def verify(key,digest,receipt):
     check(result['archive_sha256']==digest,'archive changed')
     check(str(result['project_guid']).lower()==receipt.project_id,'different archive project')
     return result
+
+Alias=Annotated[str,Field(pattern='^[A-Za-z][A-Za-z0-9_]{0,47}$')]
+Identity=Annotated[StrictInt,Field(gt=0,lt=2**63)]
+PathName=Annotated[str,Field(pattern='^[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё_0-9]{0,63}$')]
+class Fragment(p.Strict):
+    tags:dict[Alias,Annotated[tuple[Identity,Literal['INT','DINT','REAL','LREAL','BOOL']],Field(strict=False)]]=Field(min_length=1,max_length=32)
+    instance_archives:dict[Alias,Annotated[tuple[Identity,PathName],Field(strict=False)]]=Field(max_length=32)
+
+def preflight(key,digest,fragment,reference=None):
+    from collections import Counter
+    def counts(f):
+        return (Counter(i for i,_ in f.tags.values()),
+                Counter((owner,path.casefold()) for owner,path in f.instance_archives.values()))
+    if reference:
+        ids,pairs=counts(reference)
+        check(reference.tags.keys()==reference.instance_archives.keys() and max(ids.values())==1 and
+              max(pairs.values())==1 and not set(ids).intersection(i for i,_ in pairs),'invalid reference fragment')
+    ids,pairs=counts(fragment)
+    def read(db):
+        check(any(c[1].lower()=='path' for c in db.execute('pragma table_info(items)')),'archive lacks field paths')
+        names=set(fragment.tags)|set(fragment.instance_archives)
+        if reference:names.update(reference.tags)
+        rows=[]
+        for label in sorted(names):
+            issues=[]
+            live=fragment.tags.get(label)
+            location=fragment.instance_archives.get(label)
+            archive_id=None
+            if not live:issues.append('missing_tag')
+            elif ids[live[0]]!=1:issues.append('duplicate_live_id')
+            if not location:issues.append('missing_location')
+            else:
+                owner,field=location
+                if owner in ids:issues.append('owner_is_live_id')
+                if pairs[owner,field.casefold()]!=1:issues.append('duplicate_location')
+                found=db.execute('select id from items where itemid=? and path=? collate binary limit 2',location).fetchall()
+                if not found:issues.append('missing_field')
+                elif len(found)>1:issues.append('ambiguous_field')
+                else:
+                    i=found[0][0]
+                    check(type(i) is int and i>0,'invalid archive key')
+                    if len(db.execute('select 1 from items where id=? limit 2',(i,)).fetchall())!=1:
+                        issues.append('ambiguous_archive_id')
+                    else:archive_id=i
+            if reference:
+                if label not in reference.tags:issues.append('extra_alias')
+                else:
+                    if live and live!=reference.tags[label]:issues.append('tag_changed')
+                    if location and location!=reference.instance_archives[label]:issues.append('location_changed')
+            rows.append(dict(alias=label,archive_id=archive_id,issues=issues,passed=not issues))
+        return dict(checks=rows,passed=all(x['passed'] for x in rows),compared_reference=reference is not None,
+                    scope='Closed demo catalog only. Without an independent reference this cannot validate live IDs, types or alias ownership. Does not verify sample quality or connect to Runtime.')
+    result=p.archive_read(p.archive_file(key),read)
+    check(result['archive_sha256']==digest,'archive changed')
+    check(str(result['project_guid']).lower()==p.store.DEMO_GUID,'different archive project')
+    return result

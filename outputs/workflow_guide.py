@@ -18,7 +18,7 @@ GUIDES=(
      'native_object_library native_instance_link_review native_template_archives native_instance_archive_map',
      'Задайте ожидаемые ID источников. Проверяйте каждый экземпляр отдельно от шаблона.'),
     ('instance_history','Архивы экземпляров в Runtime и закрытой копии','библиотека архивы экземпляров история',
-     'native_instance_archive_map runtime_status runtime_archive_check archive_overview archive_instance_verify',
+     'native_instance_archive_map runtime_status runtime_archive_check archive_overview archive_instance_preflight archive_instance_verify',
      'Из карты перенесите разрешённые псевдонимы в локальный профиль стенда. Запросите include_receipt=true. После штатной остановки подготовьте закрытую копию и проверьте receipt по её хешу.'),
     ('pair','Сравнение двух архивных сигналов','архивы сравнение расхождения датчики',
      'archive_find archive_signal_review archive_pair_review','Выберите два ряда в одних единицах. Сохраните хеш и границы окна.'),

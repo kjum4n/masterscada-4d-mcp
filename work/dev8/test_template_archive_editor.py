@@ -272,6 +272,24 @@ async def run(rev,archive,lab,signals):
                     assert {x['archive_id'] for x in found}=={x['archive_id'] for x in proof['checks'] if x['field']==path}
                     print('PASS two owners, paged exact field matches prior Runtime receipt',path,flush=True)
                 keys={r['alias']:r['archive_id'] for r in proof['checks']}
+                ref=mapping['profile_fragment']
+                async def preflight(fragment,reference=ref):
+                    return await search('archive_instance_preflight',archive='station',archive_sha256=matched['archive_sha256'],
+                                        fragment=fragment,reference=reference)
+                correct=await preflight(ref)
+                assert correct['passed'] and {r['alias']:r['archive_id'] for r in correct['checks']}==keys
+                locations=dict(ref['instance_archives'])
+                one,two='PumpAFlowRate','PumpBFlowRate'
+                locations[one],locations[two]=locations[two],locations[one]
+                swapped=dict(ref,instance_archives=locations)
+                assert (await preflight(swapped,None))['passed']
+                moved=await preflight(swapped)
+                assert not moved['passed'] and [r['alias'] for r in moved['checks'] if 'location_changed' in r['issues']]==[one,two]
+                wrong=dict(ref['instance_archives'])
+                wrong[one]=[ref['tags'][one][0],wrong[one][1]]
+                report=await preflight(dict(ref,instance_archives=wrong))
+                assert any('owner_is_live_id' in r['issues'] and 'missing_field' in r['issues'] for r in report['checks'])
+                print('PASS four closed addresses, swapped owners and live ID used as owner',flush=True)
                 for path in ('Pressure','FlowRate'):
                     pair=await search('archive_pair_review',archive='station',archive_sha256=matched['archive_sha256'],
                                       reference=keys['PumpA'+path],measured=keys['PumpB'+path],audit=window)

@@ -60,6 +60,21 @@ async def run(tmp):
                 return await call('archive_instance_verify',**dict(dict(archive='sample',archive_sha256=pin,receipt=receipt),**kwargs))
             good=await verify()
             assert good['passed'] and len(good['checks'])==3
+            frag=dict(tags={k:v for k,v in tags.items() if k!='Direct'},instance_archives=profile['instance_archives'])
+            async def review(fragment=frag,**opts):
+                request=dict(archive='sample',archive_sha256=good['archive_sha256'],fragment=fragment,reference=frag)
+                return await call('archive_instance_preflight',**dict(request,**opts))
+            assert (await review())['passed']
+            incomplete=await review(dict(frag,instance_archives={}))
+            assert not incomplete['passed'] and all(r['issues']==['missing_location'] for r in incomplete['checks'])
+            invalid=dict(frag,instance_archives=dict(frag['instance_archives'],FlowA=[11,'Flow']))
+            assert (await review(invalid))['checks'][0]['issues']==['owner_is_live_id','missing_field','location_changed']
+            duplicate=dict(frag,tags=dict(frag['tags'],RunB=[11,'REAL']))
+            assert (await review(duplicate))['checks'][1]['issues']==['duplicate_live_id','tag_changed']
+            await review(reference=duplicate,error='invalid reference')
+            await review(dict(frag,tags={'Bad':[True,'REAL']}),error='tags')
+            await review(dict(frag,instance_archives={'Bad':[2,'Flow.X']}),error='instance_archives')
+            await review(dict(frag,url='unused'),error='url')
             await verify(receipt=dict(receipt,start_ms=1100),error='receipt changed')
             change('update data_raw set value=value+1 where archive_itemid=111')
             change('update data_raw set source_time=source_time+10000 where archive_itemid=121')
