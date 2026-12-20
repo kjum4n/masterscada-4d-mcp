@@ -614,21 +614,95 @@ def route_difference(old,new,revision,baseline,screen,offset,limit):
                 changes=changes[offset:offset+limit],offset=offset,more=offset+limit<len(changes),
                 scope='Direct display and command routes by terminal, ignoring edge IDs. Missing or repeated terminals are not paired by name. Display proposal requires a separate offline plan.')
 
+def ancestor(rev,depth):
+    check(1<=depth<=16,'select 1..16 revisions')
+    active=w.active(rev)
+    base=active
+    meta=w.info(active)
+    seen={rev}
+    for _ in range(depth):
+        parent=base['parent']
+        check(parent and parent not in seen,'missing or cyclic revision history')
+        seen.add(parent)
+        base=w.receipt(parent)[0]
+        prior=w.info(base)
+        check(prior['project_guid']==meta['project_guid'] and prior['name']==meta['name'],'different project')
+    return active,base
+
+def diagram_items(graph):
+    items={}
+    def add(kind,key,data):
+        check((kind,key) not in items,'duplicate diagram identifier')
+        items[kind,key]=data
+    add('program',graph['id'],dict(name=graph.get('name'),language=graph['language'],editable=graph.get('editable')))
+    for pin in graph['pins']:add('interface',pin['id'],pin)
+    def walk(nodes,parent):
+        for pos,node in enumerate(nodes):
+            key=node['id']
+            values={k:node.get(k) for k in ('kind','name','type','reference','template','field','value')}
+            add('element',key,dict(values,parent=parent,order=pos))
+            add('position',key,dict(x=node.get('x'),y=node.get('y')))
+            for p in node.get('ports') or ():
+                port=p['port']
+                add('block_pin',port['id'],dict(port,parent=key,free=p.get('free'),field=p.get('field'),value=p.get('value')))
+            walk(node.get('children') or (),key)
+    walk(graph['nodes'],None)
+    wires=Counter()
+    broken=0
+    for edge in graph['edges']:
+        if not edge['source'] or not edge['target']:
+            broken+=1
+            continue
+        wires[edge['source']['id'],edge['target']['id'],edge.get('modifier')]+=1
+    return items,wires,broken
+
+def diagram_delta(before,after):
+    check(before['id']==after['id'] and before['language']==after['language'] in ('LAD','FBD'),'different program')
+    a,wa,ba=diagram_items(before)
+    b,wb,bb=diagram_items(after)
+    changes=[]
+    for kind,key in sorted(a.keys()|b.keys()):
+        x,y=a.get((kind,key)),b.get((kind,key))
+        if x==y:continue
+        if kind=='position' and (x is None or y is None):continue
+        fields=sorted(k for k in x.keys()|y.keys() if x.get(k)!=y.get(k)) if x and y else []
+        changes.append(dict(kind=kind,id=key,action='added' if x is None else 'removed' if y is None else 'changed',
+                            fields=fields,before=x,after=y))
+    for wire in sorted(wa.keys()|wb.keys(),key=str):
+        if wa[wire]!=wb[wire]:
+            changes.append(dict(kind='wire',source=wire[0],target=wire[1],modifier=wire[2],before=wa[wire],after=wb[wire]))
+    return dict(program_id=before['id'],language=before['language'],changes=changes,
+                changed=len(changes),counts=dict(Counter(c['kind'] for c in changes)),broken_before=ba,broken_after=bb,
+                layout_only=bool(changes and not ba and not bb and all(c['kind']=='position' for c in changes)))
+
+def diagram_compare(rev,programs,depth,offset,limit):
+    w.unique(programs,8)
+    check(0<=offset<=1000000 and 1<=limit<=50,'invalid diagram page')
+    with store.editor_lock():
+        current,base=ancestor(rev,depth)
+        def read(h):
+            check(set(programs)<={x['id'] for x in h['rows'] if x.get('language') in ('FBD','LAD')},
+                  'select diagrams present in both revisions')
+            with n.scratch(n.directory(h['revision']),h['files']) as job:
+                rows=store.invoke(job,'native',dict(job=job,programs=programs))
+                check([r['id'] for r in rows]==programs,'diagram selection mismatch')
+                return rows
+        old,new=read(base),read(current)
+    summaries=[]
+    changes=[]
+    for x,y in zip(old,new,strict=True):
+        out=diagram_delta(x,y)
+        changes.extend(dict(c,program_id=x['id']) for c in out.pop('changes'))
+        summaries.append(out)
+    return dict(revision=rev,baseline=base['revision'],programs=summaries,total=len(changes),offset=offset,
+                changes=changes[offset:offset+limit],more=offset+limit<len(changes),
+                scope='Fields exposed by native_read, recursive node order, positions and directed wire multiplicity. No inference of behavior or compilation. Unsupported literals may be hidden.')
+
 def screen_diff(rev,screen,depth,offset,limit,read_db):
     w.unique([screen])
     check(1<=depth<=16 and 0<=offset<=1024 and 1<=limit<=32,'invalid screen diff range')
     with store.editor_lock():
-        active=w.active(rev)
-        base=active
-        meta=w.info(active)
-        seen={rev}
-        for _ in range(depth):
-            parent=base['parent']
-            check(parent and parent not in seen,'missing or cyclic screen history')
-            seen.add(parent)
-            base=w.receipt(parent)[0]
-            prior=w.info(base)
-            check(prior['project_guid']==meta['project_guid'] and prior['name']==meta['name'],'different project')
+        active,base=ancestor(rev,depth)
         def read(receipt):
             with n.scratch(n.directory(receipt['revision']),receipt['files']) as job:
                 with read_db(next(n.directory(job).glob('*.fdb'))) as q:return screen_data(q,screen)
