@@ -37,8 +37,28 @@ for key,value in [('edges',[edge(1,6),edge(1,7),edge(8,3)]),('nodes',[dict(fbd['
 bad=copy.deepcopy(fbd)
 bad['edges'][0]['modifier']='Inverse'
 reject(bad)
+from native_inspect import VectorPair
+assert table['influence']['InputB']['forced_output']=={'true':False}
+assert table['influence']['InputB']['lowered']==3
+left=v.vectors(fbd)[0]
+right=copy.deepcopy(left)
+right['input_pins'].reverse()
+assert v.compare(left,right)['equal_in_table']
+right['input_pins'][0]['name']='Different'
+def bad_map(pairs):
+    try:v.compare(left,right,pairs)
+    except v.n.ToolError:return
+    raise AssertionError('mapping accepted')
+bad_map(None)
+bad_map([VectorPair(left=1,right=2),VectorPair(left=2,right=2)])
+assert v.compare(left,right,[VectorPair(left=1,right=2),VectorPair(left=2,right=1)])['equal_in_table']
+cross=v.compare(table,left)
+assert cross['cases']==8 and not cross['equal_in_table']
+silent=v.vectors(ladder([contact(1),contact(1,'Inverse'),contact(2)],2))[0]
+assert silent['influence']['InputB']['insensitive']
 async def run():
     async with connect() as (_,call):
+        await call('native_logic_compare',expected_revision='fixture',left_program=1,right_program=1,error='two programs')
         await call('native_logic_test',expected_revision='fixture',program_id=1,exhaustive=True,error='Runtime disabled')
         await call('native_logic_vectors',expected_revision='fixture',program_id=1,error='Prepare the isolated')
 asyncio.run(run())

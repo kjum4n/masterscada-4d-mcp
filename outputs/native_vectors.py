@@ -82,6 +82,27 @@ def gates(graph,names,output):
         return value(lookup['OutputQ'])
     return spec,evaluate,False
 
+def influence(rows,inputs):
+    def key(v,prior):return tuple(v[name] for name in inputs)+(prior,)
+    lookup={key(x['inputs'],x['previous']):x['expected'] for x in rows}
+    out={}
+    for alias in inputs:
+        changed=raised=lowered=0
+        forced={}
+        for bit in (False,True):
+            states={r['expected'] for r in rows if r['inputs'][alias]==bit}
+            if len(states)==1:forced[str(bit).lower()]=next(iter(states))
+        for r in rows:
+            if r['inputs'][alias]:continue
+            new=lookup[key(dict(r['inputs'],**{alias:True}),r['previous'])]
+            if new!=r['expected']:
+                changed+=1
+                raised+=int(new)
+                lowered+=int(not new)
+        out[alias]=dict(comparisons=len(rows)//2,changed=changed,raised=raised,lowered=lowered,
+                        forced_output=forced,insensitive=not changed)
+    return out
+
 def vectors(graph):
     pins=[p for p in graph['pins'] if p.get('key') not in ('En','EnO')]
     inputs=sorted(p['id'] for p in pins if p['access']=='Input')
@@ -117,4 +138,43 @@ def vectors(graph):
                  input_pins=[dict(id=k,name=labels[k],alias=v) for k,v in names.items()],
                  output_pin=dict(id=outs[0],name=labels[outs[0]],alias='OutputQ'),
                  scope='Steady BOOL values on supported local networks. No timing, task scheduling or field I/O model.')
+    preview['influence']=influence(table,list(names.values()))
     return preview,request,judge,frames[-1].scan+18
+
+def compare(left,right,bindings=None):
+    pins=left['input_pins']
+    other=right['input_pins']
+    check(len(pins)==len(other),'input counts differ')
+    a={x['id']:x for x in pins}
+    b={x['id']:x for x in other}
+    if bindings is None:
+        names={x['name']:x['id'] for x in other}
+        check(len(names)==len(a) and all(names) and {x['name'] for x in pins}==set(names),
+              'supply an explicit one-to-one input mapping')
+        mapping={x['id']:names[x['name']] for x in pins}
+    else:
+        mapping={x.left:x.right for x in bindings}
+        check(len(bindings)==len(a)==len(mapping) and set(mapping)==set(a) and set(mapping.values())==set(b),
+              'map every input exactly once')
+    matched=[dict(left_pin=x,right_pin=b[mapping[x['id']]]) for x in pins]
+    def expand(table,fields):
+        return {(tuple(row['inputs'][f['alias']] for f in fields),row['previous']):row['expected']
+                for row in table['vectors']}
+    lhs=expand(left,pins)
+    rhs=expand(right,[x['right_pin'] for x in matched])
+    differences=[]
+    enabled=disabled=total=0
+    previous=[False,True] if left['feedback'] or right['feedback'] else [None]
+    for bits in sorted({bits for bits,_ in lhs}):
+        for prior in previous:
+            x=lhs[bits,prior if left['feedback'] else None]
+            y=rhs[bits,prior if right['feedback'] else None]
+            total+=1
+            if x==y:continue
+            enabled+=int(y)
+            disabled+=int(not y)
+            differences.append(dict(inputs=dict(zip((f['alias'] for f in pins),bits)),previous=prior,left=x,right=y))
+    return dict(mapping=matched,left_output=left['output_pin'],right_output=right['output_pin'],
+                equal_in_table=not differences,cases=total,differing=len(differences),
+                false_to_true=enabled,true_to_false=disabled,differences=differences,
+                scope='Only supported BOOL tables, same previous output for self-hold, neutral for memoryless logic. Input aliases refer to the left program. No timing or runtime execution.')

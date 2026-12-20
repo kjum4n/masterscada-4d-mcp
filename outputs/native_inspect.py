@@ -675,6 +675,30 @@ def diagram_delta(before,after):
                 changed=len(changes),counts=dict(Counter(c['kind'] for c in changes)),broken_before=ba,broken_after=bb,
                 layout_only=bool(changes and not ba and not bb and all(c['kind']=='position' for c in changes)))
 
+class VectorPair(p.Strict):
+    left:w.Id
+    right:w.Id
+
+def logic_compare(rev,left,right,depth,bindings):
+    if __package__:from . import native_vectors as vectors
+    else:import native_vectors as vectors
+    w.unique([left])
+    w.unique([right])
+    check(0<=depth<=16 and (depth or left!=right),'select two programs or an ancestor up to depth 16')
+    with store.editor_lock():
+        if depth:current,base=ancestor(rev,depth)
+        else:current=base=w.active(rev)
+        def load(head,program):
+            check(any(x['id']==program and x.get('language') in ('LAD','FBD') for x in head['rows']),'unknown diagram')
+            with n.scratch(n.directory(head['revision']),head['files']) as job:
+                graph=store.invoke(job,'native',dict(job=job,id=program))
+                check(graph['id']==program,'diagram selection mismatch')
+                return vectors.vectors(graph)[0]
+        a=load(base,left)
+        b=load(current,right)
+    return dict(left_revision=base['revision'],right_revision=rev,left_program=left,right_program=right,
+                left_language=a['language'],right_language=b['language'],**vectors.compare(a,b,bindings))
+
 def diagram_compare(rev,programs,depth,offset,limit):
     w.unique(programs,8)
     check(0<=offset<=1000000 and 1<=limit<=50,'invalid diagram page')

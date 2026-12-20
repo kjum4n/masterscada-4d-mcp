@@ -30,6 +30,23 @@ async def run(rev,ids):
                 assert proof['compiled'] and not proof['source_project_executed'] and out['stopped'] and not out['tag_writes']
                 assert out['passed'] and out['passed_count']==table['checks'],out
                 print('PASS exhaustive isolated Runtime',table['language'],out['passed_count'],flush=True)
+        result=await call('native_logic_compare',expected_revision=rev,left_program=ids[0],right_program=ids[1])
+        assert result['cases']==16 and result['differing']==1 and result['true_to_false']==1
+        example=result['differences'][0]
+        assert example['previous'] and not any(example['inputs'].values())
+        print('PASS differing prior coil, starts and fault all off',flush=True)
+        lad=(await call('native_read',expected_revision=rev,program_id=ids[0]))['diagram']
+        inverse=next(x for x in elements(lad['nodes']) if x.get('field')=='Contact' and x.get('value')=='Inverse')
+        args=dict(expected_revision=rev,program_id=ids[0],target_id=inverse['id'],value='None')
+        plan=await call('native_edit_plan',**args)
+        child=(await call('native_edit_apply',**args,plan_id=plan['plan_id']))['revision']
+        change=await call('native_logic_compare',expected_revision=child,left_program=ids[0],right_program=ids[0],depth=1)
+        assert change['differing']==14 and change['true_to_false']==change['false_to_true']==7,change
+        undo=dict(expected_revision=child,target_revision=rev)
+        plan=await call('native_restore_plan',**undo)
+        assert (await call('native_restore_apply',**undo,plan_id=plan['plan_id']))['switched']
+        print('PASS inverted fault contact changed 14/16 transitions, restored original',flush=True)
+
 specs=[dg.Spec(**json.loads((Path(__file__).parent/file).read_bytes())['spec']) for file in ('lad_example.json','fbd_example.json')]
 req=dg.recipe(specs[0])
 req['steps'].extend(dg.recipe(specs[1])['steps'][1:])
