@@ -1803,6 +1803,11 @@ def limited_server(profile):
         service.add_tool(globals()[name],annotations=annotations)
     return service
 
+def workflow_index(catalog,query,read_only=False):
+    if __package__:from .workflow_guide import guide
+    else:from workflow_guide import guide
+    return guide(catalog,dict(**LIMITED_TOOLS,**EDITOR_TOOLS,bench=BENCH_TOOLS),store.VERSION,query,read_only)
+
 def main():
     import argparse,asyncio
     parser=argparse.ArgumentParser(allow_abbrev=False)
@@ -1810,11 +1815,15 @@ def main():
     info=parser.add_mutually_exclusive_group()
     info.add_argument('--list-tools',action='store_true',help='Print the selected catalog as JSON and exit without starting services')
     info.add_argument('--tool-help',metavar='NAME',help='Print one active tool schema as JSON and exit')
+    info.add_argument('--workflow',nargs='?',const='',metavar='QUERY',help='List complete workflows available in the selected profile, or show one by id')
     options=parser.parse_args()
     service=server if options.profile=='full' else limited_server(options.profile)
-    if options.list_tools or options.tool_help is not None:
+    if options.list_tools or options.tool_help is not None or options.workflow is not None:
         catalog=asyncio.run(service.list_tools())
-        if options.list_tools:
+        if options.workflow is not None:
+            try:result=workflow_index(catalog,options.workflow)
+            except ValueError as exc:parser.error(str(exc))
+        elif options.list_tools:
             items=[dict(name=t.name,read_only=bool(t.annotations and t.annotations.read_only_hint),
                         required=t.input_schema.get('required',[]),description=t.description) for t in catalog]
             result=dict(profile=options.profile,version=store.VERSION,total=len(items),tools=items)
@@ -2268,6 +2277,12 @@ def archive_group_export(archive:str,archive_sha256:str,period:periods.Period,ch
                          required:StrictInt,report_id:str,format:Literal['both','xlsx','pdf']='both')->dict:
     """Repeat archive_group_duty inputs and report_id to export local Excel and PDF summaries, count distribution, observed shortfalls and signal settings."""
     return archive_duty.export_group(archive,archive_sha256,period,channels,required,report_id,format)
+
+@server.tool(annotations=READ_ONLY)
+async def workflow_guide(query:str='',read_only:StrictBool=False)->dict:
+    """Find workflows by Russian keywords or tool name. Repeat with the exact workflow id to see ordered tools, required inputs, read-only flags and restricted profiles. Does not execute steps."""
+    try:return workflow_index(await server.list_tools(),query,read_only)
+    except ValueError as exc:raise design.p.ToolError(str(exc)) from exc
 
 if __name__=="__main__":
     main()
