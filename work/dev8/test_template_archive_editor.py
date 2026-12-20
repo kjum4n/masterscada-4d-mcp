@@ -243,6 +243,19 @@ async def run(rev,archive,lab,signals):
             actual={r['alias']:r['evidence']['unique_good'] for r in matched['bindings']}
             assert matched['passed'] and actual==counts,(matched['bindings'],counts)
             print('PASS closed vs Runtime counts by alias',actual,flush=True)
+            async with client.connect(profile='archives') as (_,search):
+                for path in ('FlowRate','Pressure'):
+                    q=dict(archive='station',archive_sha256=matched['archive_sha256'],text=path.lower(),
+                           field_path=path,kind='field',owner_ids=[x['id'] for x in devices],limit=1)
+                    page=await search('archive_find',**q)
+                    assert page['matched']==page['matched_owners']==2 and page['next_cursor']
+                    last=await search('archive_find',**q,cursor=page['next_cursor'])
+                    assert last['next_cursor'] is None
+                    found=page['items']+last['items']
+                    assert {x['parameter'] for x in found}==set(q['owner_ids'])
+                    assert all(x['address_matches']==1 and x['field_path']==path for x in found)
+                    assert {x['archive_id'] for x in found}=={x['archive_id'] for x in proof['checks'] if x['field']==path}
+                    print('PASS two owners, paged exact field matches prior Runtime receipt',path,flush=True)
             strict=await call('native_instance_archive_map',**query,archive='station',audit=dict(window,max_gap_ms=100))
             assert not strict['passed'] and all('gap_over_limit' in r['evidence']['issues'] for r in strict['bindings'])
             assert matched['checked_catalog'] and matched['profile_fragment']==mapping['profile_fragment']

@@ -206,6 +206,74 @@ def items(key,offset,limit):
         return dict(items=[dict(archive_id=i,parameter=p,name=name,first=utc(first),last=utc(last),field_path=path) for i,p,name,first,last,path in rows[:limit]],more=len(rows)>limit)
     return archive_read(archive_file(key),read)
 
+def find_items(key,text,owners,field_path,kind,limit,cursor,digest):
+    import unicodedata
+    owners=sorted(owners or [])
+    check(1<=limit<=100 and len(owners)<=32 and len(set(owners))==len(owners)
+          and all(0<i<2**63 for i in owners),'select 1..100 rows and up to 32 distinct owner IDs')
+    check(len(text)<=96 and text==text.strip() and text.isprintable(),'expected plain catalog search')
+    if field_path is not None:
+        check(kind!='direct' and 1<=len(field_path)<=180 and field_path.isprintable(),'expected an exact field path')
+    def fold(s):return unicodedata.normalize('NFC',s).casefold()
+    pattern=fold(text)
+    query=[key,text,owners,field_path,kind,limit]
+    offset=0
+    def marker(pos,sha):
+        body=json.dumps([query,sha,pos],ensure_ascii=True).encode()
+        return str(pos)+'-'+sha256(body).hexdigest()
+    if cursor is not None:
+        check(digest and re.fullmatch(r'[1-9][0-9]{0,5}-[a-f0-9]{64}',cursor),'repeat the archive hash and search cursor')
+        offset=int(cursor.split('-')[0])
+        check(offset<=100000 and cursor==marker(offset,digest),'search cursor does not match query')
+    def read(db):
+        from collections import Counter
+        has_path=any(c[1].lower()=='path' for c in db.execute('pragma table_info(items)'))
+        check(has_path or (kind=='all' and field_path is None),'archive lacks field paths')
+        column='path' if has_path else 'null'
+        # Only fixed schema names enter the SQL. Match literal Unicode substrings in Python.
+        sql='select id,itemid,name,first_time,last_time,'+column+' from items'
+        args=[]
+        if owners:
+            sql+=' where itemid in ('+','.join('?' for _ in owners)+')'
+            args.extend(owners)
+        count=seen=chars=0
+        identifiers=set()
+        groups=set()
+        pairs=Counter()
+        rows=[]
+        for i,owner,name,first,last,path in db.execute(sql+' order by id limit 100001',args):
+            seen+=1
+            check(seen<=100000,'narrow the catalog by owner IDs')
+            check(type(i) is int and i>0 and i not in identifiers and type(owner) is int and owner>0,'ambiguous or invalid catalog IDs')
+            identifiers.add(i)
+            check(all(x is None or type(x) is str for x in (name,path)),'invalid catalog text')
+            chars+=len(name or '')+len(path or '')
+            check(chars<=16000000,'narrow the catalog by owner IDs')
+            address=(owner,path or '')
+            pairs[address]+=1
+            if kind=='field' and not path or kind=='direct' and path:continue
+            if field_path is not None and field_path!=path:continue
+            if pattern and pattern not in fold(name or '') and pattern not in fold(path or ''):continue
+            groups.add(owner)
+            if offset<=count<offset+limit:
+                def when(t):
+                    if t in (0,None):return None
+                    check(type(t) is int,'invalid catalog timestamp')
+                    return stamp(t,timezone.utc)
+                rows.append((address,dict(archive_id=i,parameter=owner,name=(name or '')[:180],
+                     field_path=(path or '')[:180] if has_path else None,name_truncated=len(name or '')>180,
+                     path_truncated=len(path or '')>180,first=when(first),last=when(last))))
+            count+=1
+        return dict(items=[dict(row,address_matches=pairs[address] if has_path else None) for address,row in rows],
+                    matched=count,matched_owners=len(groups),paths_available=has_path,offset=offset,
+                    scope='Catalog metadata only. A field path does not prove ownership by a particular library. Duplicate addresses need review.')
+    data=archive_read(archive_file(key),read)
+    sha=data['archive_sha256']
+    check(digest is None or digest==sha,'archive changed')
+    check(not offset or offset<data['matched'],'invalid search offset')
+    data['next_cursor']=marker(offset+limit,sha) if offset+limit<data['matched'] else None
+    return data
+
 def summary(rows,gaps=0):
     vals=[x for t,x in rows if x is not None]
     bad=len(rows)-len(vals)
