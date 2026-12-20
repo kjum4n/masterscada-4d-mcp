@@ -39,7 +39,7 @@ async def observe_archive(source,counter,devices,batch,control,raw_signal,origin
                 print('Runtime values',[(v['value'],v['quality'],bool(v['source_ms'])) for v in samples.values()],flush=True)
                 assert all(v['source_ms'] and v['value'] is not None for v in samples.values())
                 assert samples['PumpAPressure']['value']>18 and samples['PumpBPressure']['value']>18
-                checked=await call('runtime_archive_check',**batch,seconds=30,min_good=2)
+                checked=await call('runtime_archive_check',**batch,seconds=30,min_good=2,include_receipt=origins is not None)
                 print('Archive verification',[(r['index_state'],r.get('unique_good'),r['issues']) for r in checked['checks']],flush=True)
                 if origins is None:
                     assert checked['passed'] and len(checked['checks'])==1 and checked['checks'][0]['alias']=='Level'
@@ -77,6 +77,7 @@ async def observe_archive(source,counter,devices,batch,control,raw_signal,origin
                 print('PASS independent instance archives and four matching trend counts',
                       [r['records'] for r in checked['checks']],flush=True)
                 window=dict(start_ms=checked['start_ms'],end_ms=checked['end_ms'],min_good=2)
+                receipt=checked['receipt']
                 counts={r['alias']:r['records'] for r in checked['checks']}
                 baseline=dict(expected=[dict(id=control['id'],type=control['type'])])
                 checked=await call('runtime_archive_check',**baseline,seconds=30,min_good=2,end_ms=checked['end_ms'])
@@ -104,7 +105,7 @@ async def observe_archive(source,counter,devices,batch,control,raw_signal,origin
                 archives.mkdir(exist_ok=True)
                 shutil.copyfile(s.local(folder/'bench'/'data.db'),archives/'station.db')
                 print('PASS closed database matches all four live history prefixes, stopped without tag writes',flush=True)
-                return window,counts
+                return window,counts,receipt
 
 async def run(rev,archive,lab,signals):
     counter=signals['ScanNo']
@@ -233,9 +234,12 @@ async def run(rev,archive,lab,signals):
             assert mapping['all_selected'] and not mapping['checked_catalog']
             assert sorted(x['id'] for x in mapping['runtime_batches'][0]['expected'])==sorted(saved['parameters'])
             print('PASS prepared profile for four report inputs',flush=True)
-            window,counts=await observe_archive(lab/'native'/child/'Examples',counter,devices,batch,signals['Level'],signals['Raw'],
+            window,counts,receipt=await observe_archive(lab/'native'/child/'Examples',counter,devices,batch,signals['Level'],signals['Raw'],
                                   origins,mapping['profile_fragment'])
             matched=await call('native_instance_archive_map',**query,archive='station',audit=window)
+            proof=await call('archive_instance_verify',archive='station',archive_sha256=matched['archive_sha256'],receipt=receipt)
+            print('Closed vs Runtime values and times',[(x['alias'],x.get('records'),x['issues']) for x in proof['checks']],flush=True)
+            assert proof['passed'] and len(proof['checks'])==4
             actual={r['alias']:r['evidence']['unique_good'] for r in matched['bindings']}
             assert matched['passed'] and actual==counts,(matched['bindings'],counts)
             print('PASS closed vs Runtime counts by alias',actual,flush=True)

@@ -825,7 +825,7 @@ def check_points(points,start,end,minimum,max_gap_ms):
                 shutdown_markers=len(stops),last_shutdown_ms=max(stops,default=None),
                 passed=not issues,latest_good_utc=instant(max(good)) if good else None)
 
-def archive_check(expected,seconds,minimum,max_gap_ms,end_ms=None):
+def archive_check(expected,seconds,minimum,max_gap_ms,end_ms=None,include_receipt=False):
     require(1<=len(expected)<=6 and len({x.id for x in expected})==len(expected),'select 1..6 unique archive inputs')
     require(1<=seconds<=300 and 1<=minimum<=1000 and (max_gap_ms is None or 1<=max_gap_ms<=seconds*1000),
             'invalid archive check bounds')
@@ -833,10 +833,12 @@ def archive_check(expected,seconds,minimum,max_gap_ms,end_ms=None):
     approved={(i,typ):tag for tag,(i,typ) in p['tags'].items()}
     require(all((x.id,x.type) in approved for x in expected),'archive ID or type not in profile')
     tags=[approved[(x.id,x.type)] for x in expected]
+    if include_receipt:require(set(tags)<=set(p.get('instance_archives',{})),'select only approved instance fields')
     def query(args):
         now,info=archive_index(p,tags,args)
         end=archive_end(end_ms,now,seconds)
         start=end-seconds*1000
+        observations={}
         results=[]
         for x,tag in zip(expected,tags,strict=True):
             row,meta=info[tag]
@@ -847,11 +849,17 @@ def archive_check(expected,seconds,minimum,max_gap_ms,end_ms=None):
                 lo,hi=max(start,row['first_ms']),min(end,row['last_ms'])
                 points=[]
                 if lo<=hi:points,_=raw_points(args,meta,x.type,lo,hi,True)
+                if include_receipt:observations[tag]=points
                 evidence.update(check_points(points,start,end,minimum,max_gap_ms))
             results.append(evidence)
         passed=all(r['passed'] for r in results)
         table=dict(pens=[dict(tag=t,mode='exact') for t in tags],seconds=seconds,end_ms=end) if passed else None
-        return dict(passed=passed,checks=results,start=instant(start),end=instant(end),start_ms=start,end_ms=end,trend_table_arguments=table,
+        extra={}
+        if include_receipt and passed:
+            if __package__:from . import archive_receipt
+            else:import archive_receipt
+            extra['receipt']=archive_receipt.seal(p,observations,start,end)
+        return dict(**extra,passed=passed,checks=results,start=instant(start),end=instant(end),start_ms=start,end_ms=end,trend_table_arguments=table,
                     min_good=minimum,max_gap_ms=max_gap_ms,scope='Approved signal IDs and types only. No revision identity, interpolation or source freshness inference.')
     return observe(p,None,query)
 
