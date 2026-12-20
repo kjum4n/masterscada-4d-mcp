@@ -135,6 +135,16 @@ async def group_after_stop(folder,outputs):
                     assert group['below_ms']>=sum(hist[:required])-0.001
                     assert group['uncertain_ms']>3500000
                     print('PASS stopped archive group',required,hist,group['below_segments'],group['uncertain_ms'],flush=True)
+            async with connect(profile='reports') as (_,save):
+                from openpyxl import load_workbook
+                saved=await save('archive_group_export',**args,required=2,report_id=group['report_id'])
+                files=saved['files']
+                book=load_workbook(files['xlsx']['file'])
+                assert abs(book.active['B6'].value*1000-group['below_ms'])<0.001
+                assert abs(book.worksheets[1]['B7'].value*1000-hist[2])<0.001
+                book.close()
+                assert Path(files['pdf']['file']).read_bytes().startswith(b'%PDF')
+                print('PASS combined state exports on stopped archive',flush=True)
 
 async def verify_source(call):
     res=await call('runtime_watch',tags=['Held','Paused','Frozen'],seconds=3,stale_ms=450)

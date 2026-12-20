@@ -84,5 +84,29 @@ async def run(tmp):
             digest=(await call('archive_items',archive='station'))['archive_sha256']
             r=await show(2)
             assert r['count_unknown_ms']==30*minute and r['uncertain_ms']==20*minute
+        async with client.connect(profile='reports') as (_,call):
+            from openpyxl import load_workbook
+            args=dict(archive='station',archive_sha256=digest,period=period,channels=channels[:2],required=2,report_id=r['report_id'])
+            await call('archive_group_export',**dict(args,required=1),error='group report changed')
+            await call('archive_group_export',**dict(args,channels=channels),error='group report changed')
+            assert not (folder.parent/'proofs').exists()
+            saved=await call('archive_group_export',**args)
+            assert not saved['complete'] and Path(saved['files']['pdf']['file']).read_bytes().startswith(b'%PDF')
+            book=load_workbook(saved['files']['xlsx']['file'])
+            assert book.sheetnames==['Итог','Одновременность','Интервалы','Входы']
+            assert book.active['B7'].value==1200 and book.active['B8'].value==3600
+            assert book.worksheets[1]['B8'].value==1800 and book.worksheets[3]['D5'].value==1800000
+            assert all(c.data_type!='f' for ws in book for row in ws for c in row)
+            book.close()
+            day=dict(kind='day',date='2025-01-02',offset_minutes=0)
+            options=dict(archive='station',archive_sha256=digest,period=day,required=1,
+                         channels=[dict(channels[0],label='=1+1'),channels[1]])
+            absent=await call('archive_group_duty',**options)
+            assert absent['uncertain_ms']==86400000 and absent['below_segments']==0
+            empty=await call('archive_group_export',**options,report_id=absent['report_id'])
+            book=load_workbook(empty['files']['xlsx']['file'])
+            assert book.worksheets[2]['A5'].value=='Нет наблюдаемых интервалов'
+            assert book.worksheets[3]['A5'].data_type=='s'
+            book.close()
 with tempfile.TemporaryDirectory() as tmp:asyncio.run(run(Path(tmp).resolve()))
 print('PASS 400 group timelines, thresholds with missing inputs, asynchronous edges and inverted signals via stdio')

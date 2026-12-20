@@ -1772,7 +1772,7 @@ native_screen_report_check native_screen_bindings native_screen_route_diff nativ
 native_library native_library_browse native_programs native_signal_archives native_archive_coverage""".split(),
     'reports':_COMMON_OFFLINE+"""demo_rollback demo_report_preview demo_report_list demo_report_read demo_report_plan demo_report_apply demo_report_pdf
 native_screen_report_check native_screen_bindings native_report_read native_report_template native_report_edit_plan native_report_edit_apply native_report_catalog native_report_sources
-native_period_plan native_period_apply native_period_read archive_overview archive_find archive_items archive_instance_verify archive_flow_split archive_group_duty archive_duty_report archive_trend_set archive_event_journal archive_event_cycles archive_event_thresholds archive_event_context archive_event_report archive_event_export archive_duty_export archive_flow_export archive_pair_review archive_signal_review archive_period archive_export
+native_period_plan native_period_apply native_period_read archive_overview archive_find archive_items archive_instance_verify archive_flow_split archive_group_duty archive_duty_report archive_trend_set archive_event_journal archive_event_cycles archive_event_thresholds archive_event_context archive_event_report archive_event_export archive_group_export archive_duty_export archive_flow_export archive_pair_review archive_signal_review archive_period archive_export
 native_matrix_plan native_matrix_apply native_matrix_read archive_matrix archive_instance_matrix archive_matrix_export
 native_report_compare native_report_batch_plan native_report_batch_apply native_report_audit native_report_replace_preview
 native_report_reference_check native_report_template_preview native_report_binding_check native_report_rewire_plan native_report_rewire_apply
@@ -2262,6 +2262,12 @@ def archive_group_duty(archive:str,archive_sha256:str,period:periods.Period,
                        channels:list[archive_duty.Channel],required:StrictInt)->dict:
     """Measure simultaneous active counts and time below a required count for 2..16 binary signals on a closed archive. Provide max_gap_ms for each channel and omit short_ms. Separates uncertain intervals from observed deficits."""
     return archive_duty.group_duty(archive,archive_sha256,period,channels,required)
+
+@server.tool()
+def archive_group_export(archive:str,archive_sha256:str,period:periods.Period,channels:list[archive_duty.Channel],
+                         required:StrictInt,report_id:str,format:Literal['both','xlsx','pdf']='both')->dict:
+    """Repeat archive_group_duty inputs and report_id to export local Excel and PDF summaries, count distribution, observed shortfalls and signal settings."""
+    return archive_duty.export_group(archive,archive_sha256,period,channels,required,report_id,format)
 
 if __name__=="__main__":
     main()

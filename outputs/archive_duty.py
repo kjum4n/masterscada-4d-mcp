@@ -209,7 +209,55 @@ def group_duty(key,digest,period,channels,required):
                     scope='Counts selected binary inputs, not physical devices. Only intervals bounded by usable samples. Unknowns may still allow a conclusive minimum count.')
     result=p.archive_read(p.archive_file(key),read)
     check(result['archive_sha256']==digest,'archive changed')
+    if __package__:from . import matrix
+    else:import matrix
+    result['report_id']=matrix.signature([p.store.VERSION,'group_duty',key,result])
     return result
+
+def group_pages(report,fmt):
+    title='Работа группы за '+dict(shift='смену',day='сутки',month='месяц')[report['period']['kind']]
+    threshold=report['required']
+    def seconds(ms):return ms/1000 if ms is not None else None
+    decisions=[('machine',[name,seconds(report[key]),100*report[key]/report['duration_ms']])
+               for name,key in [('Минимум достигнут','met_ms'),('Ниже минимума','below_ms'),('Недостаточно данных','uncertain_ms')]]
+    decisions.append(('total',['Период',seconds(report['duration_ms']),100]))
+    counts=[('machine',[str(i),seconds(t),100*t/report['duration_ms']]) for i,t in enumerate(report['by_active_count_ms'])]
+    unknown=report['count_unknown_ms']
+    counts.append(('group',['Количество неизвестно',seconds(unknown),100*unknown/report['duration_ms']]))
+    counts.append(('total',['Период',seconds(report['duration_ms']),100]))
+    def local(s):return p.datetime.fromisoformat(s).strftime('%d.%m.%Y %H:%M:%S.%f')
+    intervals=[('machine',[local(e['start']),local(e['end_exclusive']),seconds(e['duration_ms'])])
+               for e in report['first_segments']]
+    if not intervals:intervals=[('machine',['Нет наблюдаемых интервалов',None,None])]
+    channels=[('machine',[c['label'],str(c['archive_id']),int(c['active_high']),c['max_gap_ms']]) for c in report['channels']]
+    longest=seconds(report['longest_below_ms'])
+    overview=f"Интервалов ниже минимума за период — {report['below_segments']}."
+    if longest is not None:overview+=' Самый длинный длился '+format(longest,'.10g').replace('.',',')+' с.'
+    sheets=[
+        ('Итог',title+f" · минимум {threshold} из {len(channels)}",['Условие','Секунды','Доля периода, %'],decisions,
+         [overview,'При неполных данных минимум проверяется по наименьшему и наибольшему возможному числу активных входов.']),
+        ('Одновременность','Число активных входов',['Активных входов','Секунды','Доля периода, %'],counts,
+         ['Для точного подсчёта нужны сведения обо всех входах. Неизвестное количество не означает отключение группы.']),
+        ('Интервалы',f'Наблюдаемые интервалы ниже минимума {threshold}',['Начало','Конец без включения','Секунды'],intervals,
+         [overview,'Показаны первые десять интервалов. Неопределённость прерывает наблюдаемый интервал.']),
+        ('Входы','Сигналы группы',['Вход','ID ряда','Активный уровень','Макс. разрыв, мс'],channels,
+         ['Учитываются только интервалы между пригодными записями. У каждого агрегата должен быть свой сигнал работы.'])]
+    a,b=(p.datetime.fromisoformat(report[k]) for k in ('start','end_exclusive'))
+    times=a.strftime('%d.%m.%Y %H:%M')+'  —  '+b.strftime('%d.%m.%Y %H:%M')+'   UTC'+report['start'][-6:]
+    return dict(format=fmt,title=title,static_pages=sheets,flow=True,period=times+'   (конец исключён)',
+                source='Архив SHA256  '+report['archive_sha256'][:16]+'     Расчёт  '+report['report_id'][:16],
+                warning='Есть периоды без точного числа активных входов. См. лист «Одновременность».'
+                        if unknown else 'Все входы покрыты в пределах заданных разрывов.')
+
+def export_group(key,digest,period,channels,required,report_id,fmt):
+    if __package__:from . import matrix_files
+    else:import matrix_files
+    with p.store.editor_lock():
+        result=group_duty(key,digest,period,channels,required)
+        check(result['report_id']==report_id,'group report changed')
+        files=matrix_files.create(group_pages(result,fmt))
+        return dict(report_id=report_id,archive_sha256=digest,complete=result['complete'],
+                    files={k:p.write_artifact('proofs',k,data) for k,data in files.items()})
 
 def integrate_pair(rates,states,start,end,method,per):
     from math import fsum
