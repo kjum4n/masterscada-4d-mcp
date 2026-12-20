@@ -37,6 +37,8 @@ async def test(root):
     for f in client.entry.parent.glob('*.py'):shutil.copyfile(f,dest/f.name)
     folder=root/'work/dev8/lab/archives'
     folder.mkdir(parents=True)
+    (folder.parent/'current.txt').write_text('fixture',encoding='ascii')
+    (folder.parent/'jobs').mkdir()
     path=folder/'events.db'
     populate(path)
     with patch.object(client,'entry',dest/client.entry.name):
@@ -65,6 +67,25 @@ async def test(root):
             await journal(archive_sha256='wrong',error='archive changed')
             await journal(selection=dict(stop_ms=4),error='supply both')
             await journal(selection=dict(item_ids=[1,1]),error='distinct positive')
+            args=dict(archive='events',archive_sha256=pin,period=dict(kind='day',date='1970-01-01',offset_minutes=0))
+            report=await call('archive_event_report',**args)
+            assert report['partial'] and report['transitions']==9 and len(report['groups'])==3
+            assert report['totals']==dict(activated=6,cleared=3,paired=3,unmatched=3,active_ms=3,overlap_ms=1.9999,peak=3)
+            saved=await call('archive_event_export',**args,report_id=report['report_id'])
+            assert saved['totals']==report['totals'] and saved['partial']
+            from openpyxl import load_workbook
+            book=load_workbook(saved['files']['xlsx']['file'])
+            assert book.active['G8'].value==3 and book.active['C8'].value==6
+            assert all(cell.data_type!='f' for cells in book.active for cell in cells)
+            book.close()
+            assert Path(saved['files']['pdf']['file']).read_bytes().startswith(b'%PDF')
+            await call('archive_event_export',**args,selection=dict(item_ids=[101]),
+                       report_id=report['report_id'],error='event report changed')
+            await call('archive_event_report',**args,selection=dict(start_ms=0,stop_ms=1),error='calendar period')
+            monthly=await call('archive_event_report',**dict(args,period=dict(args['period'],kind='month')))
+            assert monthly['totals']==report['totals'] and monthly['report_id']!=report['report_id']
+            empty=await call('archive_event_report',**args,selection=dict(min_severity=7))
+            assert not empty['transitions'] and empty['partial']
             other=folder/'values.db'
             with closing(sqlite3.connect(other)) as db:
                 db.executescript("""create table sys_props(name,value);

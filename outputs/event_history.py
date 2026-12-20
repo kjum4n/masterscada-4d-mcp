@@ -167,6 +167,77 @@ def pair(rows,skipped):
                 peak_concurrent=peak,any_active_ms=union/10000,overlap_ms=overlap/10000,
                 scope='Only matched transitions inside the selection. Concurrent alarms may belong to one object.')
 
+def alarm_report(key,digest,period,selection=None):
+    if __package__:from . import matrix
+    else:import matrix
+    q=selection or Selection()
+    check(q.start_ms is None and q.stop_ms is None,'use only the calendar period for this report')
+    validate(q)
+    a,b=p.bounds(period)
+    def read(db):
+        rows,more,skipped=events(db,q,(p.ticks(a),p.ticks(b)),'cycles',0,5000)
+        check(not more,'select up to 5000 transitions')
+        def totals(part):
+            out=pair(part,False)
+            active=sum(r[6]==1 for r in part)
+            return dict(activated=active,cleared=len(part)-active,paired=out['paired_count'],
+                        unmatched=len(part)-2*out['paired_count'],active_ms=out['any_active_ms'],
+                        overlap_ms=out['overlap_ms'],peak=out['peak_concurrent'])
+        groups={}
+        for row in rows:
+            rec,alarm,item,t,on,off,op,sev,msg,acked=row
+            groups.setdefault((item,alarm,sev,msg),[]).append(row)
+        check(len(groups)<=200,'narrow to 200 alarm groups')
+        details=[]
+        for (item,alarm,sev,msg),part in groups.items():
+            details.append(dict(item_id=item,archive_alarm=alarm,severity=sev,message=msg[:256],
+                                message_truncated=len(msg)>256,**totals(part)))
+        details.sort(key=lambda x:(-x['activated'],-x['severity'],x['archive_alarm'],x['message']))
+        summary=totals(rows)
+        return dict(start=a.isoformat(),stop_exclusive=b.isoformat(),kind=period.kind,
+                    transitions=len(rows),skipped_intervals=skipped,partial=skipped or summary['unmatched']>0,
+                    totals=summary,groups=details)
+    result=p.archive_read(p.archive_file(key),read,events=True)
+    check(result['archive_sha256']==digest,'event archive changed')
+    result['report_id']=matrix.signature([p.store.VERSION,'alarm report',key,digest,period.model_dump(),q.model_dump(),result])
+    return result
+
+def alarm_pages(report,fmt):
+    title='Аварии за '+dict(shift='смену',day='сутки',month='месяц')[report['kind']]
+    header=['Авария','Приоритет','Возникло','Снято','Пар','Без пары','Активно, мс']
+    total=report['totals']
+    def line(label,x):
+        return [label,x.get('severity'),x['activated'],x['cleared'],x['paired'],x['unmatched'],x['active_ms']]
+    def label(row):
+        clean=''.join(c if c.isprintable() else ' ' for c in row['message']).strip()
+        name=clean[:29]+'…' if len(clean)>30 else clean
+        return f"№{row['archive_alarm']}  {name}"
+    pages=[]
+    groups=report['groups']
+    for i in range(0,max(1,len(groups)),20):
+        rows=[('machine',line(label(g),g)) for g in groups[i:i+20]]
+        rows.append(('total',line('Весь период',total)))
+        notes=['Длительность учитывает только полные пары. Перекрытия в общем итоге считаются один раз.',
+               'Номер относится к архиву. Длинные сообщения сокращены. Время тревог не определяет простой.']
+        pages.append((f'Аварии {len(pages)+1}',title,header,rows,notes))
+    warn='Неполные данные' if report['partial'] else 'Все переходы сопоставлены' if groups else 'Нет переходов за период'
+    if report['skipped_intervals']:warn+='  ·  Есть пропуски в архиве'
+    a,b=(p.datetime.fromisoformat(report[k]) for k in ('start','stop_exclusive'))
+    span=a.strftime('%d.%m.%Y %H:%M')+'  —  '+b.strftime('%d.%m.%Y %H:%M')+'   UTC'+report['start'][-6:]
+    return dict(format=fmt,title=title,alarm_pages=pages,period=span+'   (конец исключён)',
+                source=f"Пик одновременных тревог  {total['peak']}     Пересечение  {total['overlap_ms']:.4f} мс     SHA256  {report['archive_sha256'][:16]}",
+                warning=warn+f"     Записей без пары  {total['unmatched']}")
+
+def alarm_export(key,digest,period,selection,report_id,fmt):
+    if __package__:from . import matrix_files
+    else:import matrix_files
+    with p.store.editor_lock():
+        result=alarm_report(key,digest,period,selection)
+        check(result['report_id']==report_id,'event report changed')
+        files=matrix_files.create(alarm_pages(result,fmt))
+        return dict(report_id=report_id,archive_sha256=digest,partial=result['partial'],totals=result['totals'],
+                    files={kind:p.write_artifact('proofs',kind,data) for kind,data in files.items()})
+
 def cycles(key,archive_sha256,selection=None):
     q=selection or Selection()
     span=validate(q)

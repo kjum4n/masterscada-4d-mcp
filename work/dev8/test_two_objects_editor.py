@@ -52,6 +52,15 @@ async def test(rev,sources,signals,lab):
                     assert all(r['before'] and r['before']['usable'] and r['before']['offset_ms']<0 for r in spans),spans
                     assert all(r['after'] and r['after']['usable'] and r['after']['offset_ms']>0 for r in spans),spans
                     print('PASS before and after event, closed pair',[(r['before']['offset_ms'],r['after']['offset_ms']) for r in spans],flush=True)
+                async with client.connect(profile='reports') as (_,report):
+                    first=cycles['cycles'][-1]['activated']
+                    period=dict(kind='shift',date=first[:10],start=first[11:13]+':00',hours=12,offset_minutes=0)
+                    preview=await report('archive_event_report',**pin,period=period)
+                    assert preview['totals']['paired']==cycles['paired_count'] and len(preview['groups'])==2
+                    assert preview['totals']['overlap_ms']==cycles['overlap_ms']
+                    saved=await report('archive_event_export',**pin,period=period,report_id=preview['report_id'])
+                    assert set(saved['files'])=={'xlsx','pdf'} and saved['totals']==preview['totals']
+                    print('PASS closed event report, PDF and XLSX',saved['totals'],flush=True)
         undo=dict(expected_revision=child,target_revision=rev)
         restore=await call('native_restore_plan',**undo)
         assert (await call('native_restore_apply',**undo,plan_id=restore['plan_id']))['switched']

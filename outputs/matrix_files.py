@@ -4,6 +4,9 @@ from pathlib import Path
 import os
 
 def tables(s):
+    if 'alarm_pages' in s:
+        yield from s['alarm_pages']
+        return
     yield 'Сводка',s['title'],['Оборудование',*s['headers'],'Покрытие'],[
         (r['kind'],[r['caption'],*r['values'],r['coverage']]) for r in s['rows']],s['notes']
     for i,p in enumerate(s['pivots'],1):
@@ -50,7 +53,8 @@ def workbook(s):
                 cell.fill=PatternFill('solid',fgColor=fill)
                 cell.alignment=Alignment(horizontal='left' if j==1 else 'right',vertical='center',
                                          indent=1,wrap_text=kind in ('info','header'),shrink_to_fit=kind not in ('info','header'))
-                if isinstance(val,(float,int)):cell.number_format='#,##0.000'
+                if isinstance(val,(float,int)):
+                    cell.number_format=('#,##0' if type(val) is int else '#,##0.0000') if 'alarm_pages' in s else '#,##0.000'
     out=BytesIO()
     book.save(out)
     return out.getvalue()
@@ -71,7 +75,7 @@ def document(s):
     span=width-48
     pages=list(tables(s))
     for page,(_,title,head,rows,notes) in enumerate(pages,1):
-        left=140 if page==1 else 71
+        left=182 if 'alarm_pages' in s else 140 if page==1 else 71
         widths=[left]+[(span-left)/(len(head)-1)]*(len(head)-1)
         y=height-25
         h=min(28,568/len(rows))
@@ -88,6 +92,9 @@ def document(s):
             for j,v in enumerate(values):
                 w=span if len(values)==1 else widths[j]
                 txt='—' if v is None else f'{v:,.3f}'.replace(',',' ').replace('.',',') if isinstance(v,(int,float)) else v
+                if 'alarm_pages' in s:
+                    if type(v) is int:txt=str(v)
+                    elif type(v) is float:txt=f'{v:.4f}'.rstrip('0').rstrip('.').replace('.',',')
                 scale=min(size,(w-12)/max(.01,pdfmetrics.stringWidth(txt,font,1)))
                 parts=[txt]
                 if scale<7 and isinstance(v,str) and kind=='header':
