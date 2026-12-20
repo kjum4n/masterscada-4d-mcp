@@ -1592,9 +1592,9 @@ def native_signal_archive_apply(expected_revision:str,targets:list[design.Archiv
 
 @server.tool(annotations=READ_ONLY)
 def native_archive_coverage(expected_revision:str,screens:list[StrictInt]|None=None,reports:list[StrictInt]|None=None,
-                            trace_sources:StrictBool=False)->dict:
-    """Map archive report columns and reference pins on up to eight screens and eight reports to stored local archive settings. Separate disabled or unbound signals from unsupported inputs. Pass each runtime_batches entry to runtime_archive_check on the corresponding verified bench. With trace_sources, pass origins.path_batches separately to runtime_archive_paths."""
-    return inspect_native.archive_coverage(expected_revision,screens or [],reports or [],read_db,trace_sources)
+                            trace_sources:StrictBool=False,snapshot:design.CoverageSnapshot|None=None)->dict:
+    """Map archive report columns and reference pins on up to eight screens and eight reports to stored local archive settings. Separate disabled or unbound signals from unsupported inputs. Pass each runtime_batches entry to runtime_archive_check on the corresponding verified bench. With trace_sources, pass origins.path_batches separately to runtime_archive_paths. Optional snapshot verifies actual input and provider history in a pinned closed copy."""
+    return inspect_native.archive_coverage(expected_revision,screens or [],reports or [],read_db,trace_sources,snapshot)
 
 @server.tool(annotations=READ_ONLY)
 def native_alarm_bindings(expected_revision:str,ids:list[StrictInt])->dict:

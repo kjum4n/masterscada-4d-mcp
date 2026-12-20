@@ -840,6 +840,60 @@ def field_evidence(db,key,window,budget):
                 last_ms=None if last is None else (last-origin)//10000,
                 gaps_ms=gaps,issues=issues,passed=not issues)
 
+class CoverageSnapshot(p.Strict):
+    archive:str
+    archive_sha256:str=Field(pattern='^[a-f0-9]{64}$')
+    audit:InstanceWindow
+
+def check_snapshot(result,owners,project_guid,snapshot):
+    audit=snapshot.audit
+    check(0<=audit.end_ms-audit.start_ms<2678400000,'up to 31 days inclusive')
+    dest={r['id']:r for r in result['signals']}
+    sources={r['id']:r for r in result.get('origins',{}).get('providers',[])}
+    selected={**dest,**sources}
+    check(len(selected)<=48,'select up to 48 inputs including providers')
+    def read(db):
+        check(any(c[1].lower()=='path' for c in db.execute('pragma table_info(items)')),'archive lacks field paths')
+        proofs={}
+        budget=[500000]
+        for i,r in selected.items():
+            owner=owners.get(i)
+            state=None
+            key=None
+            if not r['enabled']:state='disabled'
+            elif r['type'] not in ('REAL','LREAL','INT','DINT','BOOL'):state='unsupported_type'
+            elif not owner or owner[1]!=r['parent']:state='unknown_owner'
+            elif owner[0]=='MasterSCADA.Object':key=(i,'')
+            elif owner[0]=='MasterSCADA.ObjectInstance' and r['name']:key=(r['parent'],r['name'])
+            else:state='unsupported_owner'
+            entry=dict(signal=i,consumer=i in dest,provider=i in sources,passed=False)
+            if key:
+                entry.update(item_id=key[0],field_path=key[1])
+                matches=db.execute("""select id from items where itemid=? and
+                    (path=? collate binary or (path is null and ?='')) limit 2""",(key[0],key[1],key[1])).fetchall()
+                if not matches:state='not_found'
+                elif len(matches)!=1:state='ambiguous'
+                else:
+                    idx=matches[0][0]
+                    check(type(idx) is int and idx>0 and len(db.execute('select id from items where id=? limit 2',
+                          (idx,)).fetchall())==1,'invalid archive ID')
+                    evidence=field_evidence(db,idx,audit,budget)
+                    entry.update(archive_id=idx,evidence=evidence,passed=evidence['passed'])
+                    state='passed' if evidence['passed'] else 'failed'
+            proofs[i]=dict(entry,state=state)
+        return dict(proofs=proofs)
+    data=p.archive_read(p.archive_file(snapshot.archive),read)
+    check(data['archive_sha256']==snapshot.archive_sha256,'archive changed')
+    check(str(data['project_guid']).lower()==project_guid.lower(),'different archive project')
+    proofs=data.pop('proofs')
+    for consumer in result['consumers']:
+        entry=proofs.get(consumer['signal'])
+        consumer['observed']=entry['state'] if entry else consumer['status']
+    result['snapshot']=dict(data,signals=list(proofs.values()),audit=audit.model_dump(),
+                            passed=bool(result['consumers']) and all(x['observed']=='passed' for x in result['consumers']),
+                            scope='Stored consumers only. Provider history never replaces the consumer signal. Project identifiers do not prove revision identity.')
+    return result
+
 def archive_signals(archive,archive_sha256,ids,audit):
     check(1<=len(ids)<=32 and len(set(ids))==len(ids) and all(0<i<2**63 for i in ids),'select 1..32 distinct archive IDs')
     check(0<=audit.end_ms-audit.start_ms<2678400000,'up to 31 days inclusive')

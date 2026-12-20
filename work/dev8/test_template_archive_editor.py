@@ -244,6 +244,16 @@ async def run(rev,archive,lab,signals):
             assert matched['checked_catalog'] and matched['profile_fragment']==mapping['profile_fragment']
             assert matched['all_selected'] and len({x['archive_id'] for x in matched['bindings']})==4
             print('PASS four unique archive keys confirmed using a closed copy',flush=True)
+            check=await call('native_archive_coverage',expected_revision=child,reports=[opened['report']],
+                             trace_sources=True,snapshot=dict(archive='station',archive_sha256=matched['archive_sha256'],audit=window))
+            report_proof=check['snapshot']
+            consumers=[r for r in report_proof['signals'] if r['consumer']]
+            providers=[r for r in report_proof['signals'] if r['provider']]
+            assert report_proof['passed'] and len(consumers)==4 and len(providers)==3,report_proof
+            assert {r['archive_id'] for r in consumers}=={x['archive_id'] for x in matched['bindings']}
+            assert all(r['observed']=='passed' for r in check['consumers'])
+            assert any(r['passed'] and r['signal']==signals['Level']['id'] for r in providers),providers
+            print('PASS report inputs and separate providers',len(consumers),[r['state'] for r in providers],flush=True)
         undo=dict(expected_revision=child,target_revision=base)
         token=await call('native_restore_plan',**undo)
         assert (await call('native_restore_apply',**undo,plan_id=token['plan_id']))['switched']

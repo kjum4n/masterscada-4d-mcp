@@ -7,7 +7,7 @@ import masterscada_mcp as ms
 import client
 s=ms.store
 from test_pen_editor import request
-async def run(rev,ids,template,screen,trend):
+async def run(rev,ids,template,screen,trend,lab,outputs):
     origin=rev
     original_template=template
     async with client.connect(profile='design') as (_,call):
@@ -75,6 +75,24 @@ async def run(rev,ids,template,screen,trend):
         assert journal['entries'][0]['recorded']
         off=await call('native_signal_archive_plan',expected_revision=updated,targets=[target(rows[1],False)])
         assert off['signals'][0]['template']==template and not off['signals'][0]['enabled']
+        if '--runtime' in sys.argv:
+            if os.getenv('MS4D_TRUSTED_TEST_HOST')!='1':raise RuntimeError('Trusted host opt-in required')
+            import native_design as design
+            source=lab/'native'/updated/'Examples'
+            with s.stage_from(source,s.digest(source)) as runtime:
+                assembled=design.n.st.build(s,runtime)
+                window,total=await check_runtime(assembled,outputs,diagnostic['runtime_batches'][0])
+                (lab/'archives').mkdir(exist_ok=True)
+                shutil.copyfile(s.local(assembled/'bench/data.db'),lab/'archives/pens.db')
+            async with client.connect(profile='review') as (_,review):
+                meta=await review('archive_items',archive='pens')
+                proof=await review('native_archive_coverage',expected_revision=updated,screens=[screen],
+                    snapshot=dict(archive='pens',archive_sha256=meta['archive_sha256'],audit=window))
+                rows=proof['snapshot']['signals']
+                assert not proof['snapshot']['passed'] and [r['state'] for r in rows].count('disabled')==2
+                field=next(r for r in rows if r['signal']==ids[2])
+                assert field['passed'] and field['evidence']['unique_good']==total,field
+                print('PASS closed screen pen counts, two disabled sources',total,flush=True)
         restore=dict(expected_revision=updated,target_revision=rev)
         undo=await call('native_restore_plan',**restore)
         assert (await call('native_restore_apply',**restore,plan_id=undo['plan_id']))['switched']
@@ -86,7 +104,6 @@ async def run(rev,ids,template,screen,trend):
             assert (await call('native_restore_apply',**restore,plan_id=undo['plan_id']))['switched']
             assert await read(origin)==old
             print('PASS restored original template selection',flush=True)
-        return updated,diagnostic['runtime_batches'][0]
 
 async def check_runtime(folder,outputs,batch):
     import time
@@ -121,6 +138,7 @@ async def check_runtime(folder,outputs,batch):
             assert result['stopped'] and result['imitation'] and not result['tag_writes']
             assert (await call('runtime_archive_check',**batch))==dict(connection='disconnected')
             print('PASS offline trend input confirmed by Runtime, disconnected after shutdown')
+            return dict(start_ms=evidence['start_ms'],end_ms=evidence['end_ms'],min_good=2),len(values)
 req=request()
 with s.editor_lock():
     src,base=s.checked('baseline')
@@ -150,12 +168,5 @@ with s.editor_lock():
             receipt=json.dumps(dict(revision=rev,files={x:s.sha(stage/'Examples'/x) for x in s.FILES},parent=None,rows=[]))
             for name in (rev+'.json','active.json'):(lab/'native'/name).write_text(receipt)
             trend=next(x['id'] for x in verified['results'][4] if x['kind']=='trend')
-            child,batch=asyncio.run(run(rev,ids,template,verified['results'][2]['id'],trend))
-            if '--runtime' in sys.argv:
-                if os.getenv('MS4D_TRUSTED_TEST_HOST')!='1':raise RuntimeError('Trusted host opt-in required')
-                import native_design as design
-                source=lab/'native'/child/'Examples'
-                with s.stage_from(source,s.digest(source)) as runtime:
-                    assembled=design.n.st.build(s,runtime)
-                    outputs=[[x['id'],x['name'],x['type']] for x in verified['results'][1]['parameters']]
-                    asyncio.run(check_runtime(assembled,outputs,batch))
+            outputs=[[x['id'],x['name'],x['type']] for x in verified['results'][1]['parameters']]
+            asyncio.run(run(rev,ids,template,verified['results'][2]['id'],trend,lab,outputs))

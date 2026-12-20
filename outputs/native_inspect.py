@@ -519,7 +519,7 @@ def archive_paths(uses,settings,sources):
                 path_batches=[dict(paths=valid[i:i+3]) for i in range(0,len(valid),3)],
                 scope='One direct ReadValue hop per input. Linked signals can have different quality, scale and history. Never substitute automatically.')
 
-def archive_coverage(rev,screens,reports,read_db,trace_sources=False):
+def archive_coverage(rev,screens,reports,read_db,trace_sources=False,snapshot=None):
     check(screens or reports,'select screens or reports')
     if screens:w.unique(screens,8)
     if reports:w.unique(reports,8)
@@ -539,12 +539,15 @@ def archive_coverage(rev,screens,reports,read_db,trace_sources=False):
                             order by l.targetid""",i)]
                 inputs=sorted(set(ids)|{v[0] for v in sources.values() if len(v)==1})
                 inspectable=[]
+                owners={}
                 for i in inputs:
-                    if q("""select first 1 i.itemid from items i join types t on t.typeid=i.typeid
+                    match=q("""select first 2 o.name,obj.itemid from items i join types t on t.typeid=i.typeid
                         join links ownlink on ownlink.targetid=i.itemid join types linkkind on linkkind.typeid=ownlink.typeid
                         join items obj on obj.itemid=ownlink.sourceid join types o on o.typeid=obj.typeid
-                        where i.itemid=? and t.name='MasterSCADA.Attribute' and linkkind.name='Own' and o.name in ('MasterSCADA.Object','MasterSCADA.ObjectInstance')""",i):
+                        where i.itemid=? and t.name='MasterSCADA.Attribute' and linkkind.name='Own' and o.name in ('MasterSCADA.Object','MasterSCADA.ObjectInstance')""",i)
+                    if match:
                         inspectable.append(i)
+                        if len(match)==1:owners[i]=match[0]
             settings={}
             for pos in range(0,len(inspectable),48):
                 selection=inspectable[pos:pos+48]
@@ -554,6 +557,10 @@ def archive_coverage(rev,screens,reports,read_db,trace_sources=False):
                 settings.update({x['id']:{k:v for k,v in x.items() if k!='links'} for x in result['after']})
             result=dict(revision=rev,**archive_coverage_rows(uses,{i:settings[i] for i in ids if i in settings}))
             if trace_sources:result['origins']=archive_paths(uses,settings,sources)
+            if snapshot is not None:
+                if __package__:from . import native_design as design
+                else:import native_design as design
+                return design.check_snapshot(result,owners,w.info(h)['project_guid'],snapshot)
             return result
 
 class WidgetPair(p.Strict):
