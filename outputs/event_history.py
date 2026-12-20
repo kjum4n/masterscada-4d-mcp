@@ -224,7 +224,7 @@ def alarm_pages(report,fmt):
     if report['skipped_intervals']:warn+='  ·  Есть пропуски в архиве'
     a,b=(p.datetime.fromisoformat(report[k]) for k in ('start','stop_exclusive'))
     span=a.strftime('%d.%m.%Y %H:%M')+'  —  '+b.strftime('%d.%m.%Y %H:%M')+'   UTC'+report['start'][-6:]
-    return dict(format=fmt,title=title,alarm_pages=pages,period=span+'   (конец исключён)',
+    return dict(format=fmt,title=title,static_pages=pages,period=span+'   (конец исключён)',
                 source=f"Пик одновременных тревог  {total['peak']}     Пересечение  {total['overlap_ms']:.4f} мс     SHA256  {report['archive_sha256'][:16]}",
                 warning=warn+f"     Записей без пары  {total['unmatched']}")
 

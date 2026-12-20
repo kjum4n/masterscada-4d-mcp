@@ -102,4 +102,53 @@ def review(key,digest,period,channels):
                     scope='Binary signal time between usable adjacent samples. Counts include only observed edges in the period. Verify channel meaning separately.')
     result=p.archive_read(p.archive_file(key),read)
     check(result['archive_sha256']==digest,'archive changed')
+    if __package__:from . import matrix
+    else:import matrix
+    result['report_id']=matrix.signature([p.store.VERSION,'duty',key,result])
     return result
+
+def pages(report,fmt):
+    title='Состояния оборудования за '+dict(shift='смену',day='сутки',month='месяц')[report['period']['kind']]
+    def seconds(ms):return ms/1000 if ms is not None else None
+    def label(r):return f"{r['archive_id']}  {r['label']}"
+    def local_time(iso):return p.datetime.fromisoformat(iso).strftime('%d.%m %H:%M:%S.%f')[:-3]
+    summary=[]
+    rules=[]
+    examples=[]
+    for r in report['channels']:
+        summary.append(('machine',[label(r),seconds(r['active_ms']),seconds(r['inactive_ms']),seconds(r['unknown_ms']),
+                                   r['starts'],r['stops'],r['completed'],r['short_cycles']]))
+        rules.append(('machine',[label(r),int(r['active_high']),r['max_gap_ms'],r['short_ms'],
+                                 seconds(r['shortest_ms']),seconds(r['longest_ms']),r['context']['inside']]))
+        for event in r['short_examples']:
+            examples.append(('machine',[label(r),local_time(event['start']),local_time(event['stop']),event['duration_ms']]))
+    pages=[
+        ('Состояния',title,['Ряд и сигнал','Активен, с','Неактивен, с','Нет данных, с','Вкл.','Выкл.','Циклов','Коротких'],summary,
+         ['Включения и выключения считаются по переходам внутри периода. Цикл требует двух границ без разрыва.',
+          'Прочерк означает, что расчёт недоступен или порог не задан. Длительности в сводке приведены в секундах.']),
+        ('Условия','Условия расчёта и длительность циклов',
+         ['Ряд и сигнал','Активное значение','Разрыв, мс','Порог, мс','Мин., с','Макс., с','Записей'],rules,
+         ['Разрыв задаёт предельный интервал между пригодными точками. Короткий цикл длится строго меньше порога.',
+          'Минимум и максимум учитывают завершённые циклы. Число записей включает все точки периода до проверки качества.'])]
+    for i in range(0,len(examples),18):
+        pages.append((f'Циклы {i//18+1}','Короткие включения',
+                      ['Ряд и сигнал','Начало','Конец','Длительность, мс'],examples[i:i+18],
+                      ['Показаны первые восемь коротких циклов каждого сигнала. Время отображается до миллисекунд.',
+                       'Длительности рассчитаны до округления отметок. Полное количество указано в сводке.']))
+    a,b=(p.datetime.fromisoformat(report[k]) for k in ('start','end_exclusive'))
+    period=a.strftime('%d.%m.%Y %H:%M')+'  —  '+b.strftime('%d.%m.%Y %H:%M')+'   UTC'+report['start'][-6:]
+    count=sum(not r['complete'] for r in report['channels'])
+    return dict(format=fmt,title=title,static_pages=pages,period=period+'   (конец исключён)',
+                source='Архив SHA256  '+report['archive_sha256'][:16]+'     Расчёт  '+report['report_id'][:16],
+                warning=f'Неполное покрытие у {count} из {len(summary)} сигналов. Пропуски исключены из длительностей состояний.'
+                        if count else 'Все интервалы покрыты в пределах заданных разрывов.')
+
+def export(key,digest,period,channels,report_id,fmt):
+    if __package__:from . import matrix_files
+    else:import matrix_files
+    with p.store.editor_lock():
+        result=review(key,digest,period,channels)
+        check(result['report_id']==report_id,'duty report changed')
+        files=matrix_files.create(pages(result,fmt))
+        return dict(report_id=report_id,archive_sha256=digest,complete=result['complete'],
+                    files={k:p.write_artifact('proofs',k,data) for k,data in files.items()})

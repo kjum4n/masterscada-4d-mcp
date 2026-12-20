@@ -1769,7 +1769,7 @@ native_screen_report_check native_screen_bindings native_screen_route_diff nativ
 native_library native_library_browse native_programs native_signal_archives native_archive_coverage""".split(),
     'reports':_COMMON_OFFLINE+"""demo_rollback demo_report_preview demo_report_list demo_report_read demo_report_plan demo_report_apply demo_report_pdf
 native_screen_report_check native_screen_bindings native_report_read native_report_template native_report_edit_plan native_report_edit_apply native_report_catalog native_report_sources
-native_period_plan native_period_apply native_period_read archive_items archive_duty_report archive_trend_set archive_event_journal archive_event_cycles archive_event_context archive_event_report archive_event_export archive_signal_review archive_period archive_export
+native_period_plan native_period_apply native_period_read archive_items archive_duty_report archive_trend_set archive_event_journal archive_event_cycles archive_event_context archive_event_report archive_event_export archive_duty_export archive_signal_review archive_period archive_export
 native_matrix_plan native_matrix_apply native_matrix_read archive_matrix archive_instance_matrix archive_matrix_export
 native_report_compare native_report_batch_plan native_report_batch_apply native_report_audit native_report_replace_preview
 native_report_reference_check native_report_template_preview native_report_binding_check native_report_rewire_plan native_report_rewire_apply
@@ -2169,6 +2169,12 @@ def native_sequence_test(expected_revision:str,program_id:StrictInt,frames:list[
 def archive_duty_report(archive:str,archive_sha256:str,period:periods.Period,channels:list[archive_duty.Channel])->dict:
     """Summarize active, inactive and unknown time, starts, stops and short cycles for 1..16 binary archive IDs over a shift, day or month. Closed local SQLite copy only. Set max_gap_ms per channel."""
     return archive_duty.review(archive,archive_sha256,period,channels)
+
+@server.tool()
+def archive_duty_export(archive:str,archive_sha256:str,period:periods.Period,channels:list[archive_duty.Channel],
+                        report_id:str,format:Literal['both','xlsx','pdf']='both')->dict:
+    """Export a reviewed duty report with thresholds and short cycle examples. Repeat archive_duty_report arguments and its report_id. Local static files only."""
+    return archive_duty.export(archive,archive_sha256,period,channels,report_id,format)
 
 if __name__=="__main__":
     main()
