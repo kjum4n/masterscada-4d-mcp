@@ -82,6 +82,7 @@ async def exercise(folder,outputs):
             work=await start(folder,355,lambda rows:d.judge_packets(rows,scale))
             first=await verify_source(call)
             await check(work,call)
+            await group_after_stop(folder,outputs)
             assert await call('runtime_watch',tags=['Held'])==dict(connection='disconnected')
             with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
                 replay=Path(tmp)
@@ -98,6 +99,42 @@ async def exercise(folder,outputs):
                 assert (await asyncio.wrap_future(second))['stopped']
                 assert (await call('runtime_quality_review',tags=['Level']))=={'connection':'disconnected'}
                 assert (await call('runtime_status'))['connection']=='disconnected'
+
+async def group_after_stop(folder,outputs):
+    import client
+    from datetime import datetime
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
+        root=Path(tmp).resolve()
+        target=root/'outputs'
+        target.mkdir()
+        for f in client.entry.parent.glob('*.py'):
+            assert f.resolve()==f and f.is_file() and f.stat().st_nlink==1
+            shutil.copyfile(f,target/f.name)
+        lab=root/'work/dev8/lab'
+        (lab/'archives').mkdir(parents=True)
+        (lab/'jobs').mkdir()
+        (lab/'current.txt').write_text('baseline')
+        shutil.copyfile(store.local(folder/'bench/data.db'),lab/'archives/states.db')
+        with patch.object(client,'entry',target/client.entry.name):
+            async with connect(profile='archives') as (_,read):
+                catalog=await read('archive_items',archive='states')
+                ids={label:i for i,label,_ in outputs}
+                items=[next(row for row in catalog['items'] if row['parameter']==ids[x]) for x in ('Fault','Interlock')]
+                start=datetime.fromisoformat(min(row['first'] for row in items))
+                period=dict(kind='shift',date=start.date().isoformat(),start=start.strftime('%H:%M'),hours=1,offset_minutes=0)
+                args=dict(archive='states',archive_sha256=catalog['archive_sha256'],period=period,
+                          channels=[dict(archive_id=r['archive_id'],label=label,max_gap_ms=6500)
+                                    for r,label in zip(items,('Fault','Interlock'))])
+                for required in (1,2):
+                    group=await read('archive_group_duty',**args,required=required)
+                    hist=group['by_active_count_ms']
+                    assert all(t>0 for t in hist) and group['below_segments']>0
+                    assert abs(sum(hist)+group['count_unknown_ms']-3600000)<0.001
+                    assert group['met_ms']>=sum(hist[required:])-0.001
+                    assert group['below_ms']>=sum(hist[:required])-0.001
+                    assert group['uncertain_ms']>3500000
+                    print('PASS stopped archive group',required,hist,group['below_segments'],group['uncertain_ms'],flush=True)
 
 async def verify_source(call):
     res=await call('runtime_watch',tags=['Held','Paused','Frozen'],seconds=3,stale_ms=450)

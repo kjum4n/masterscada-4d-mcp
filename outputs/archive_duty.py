@@ -144,6 +144,73 @@ def spans(rows,gaps,start,end,max_ticks):
         previous=(t,y)
     if left<end:yield left,end,None
 
+def aggregate_group(streams,start,end,required,zone):
+    # Each stream partitions the same period into known and unknown spans.
+    current=[next(s) for s in streams]
+    histogram=[0]*(len(streams)+1)
+    left=start
+    met=below=uncertain=longest=episodes=0
+    since=None
+    examples=[]
+    while left<end:
+        right=min(x[1] for x in current)
+        check(left<right<=end,'invalid group boundary')
+        count=sum(x[2] is not None and x[2][1] for x in current)
+        missing=sum(x[2] is None for x in current)
+        delta=right-left
+        if not missing:histogram[count]+=delta
+        deficient=count+missing<required
+        if count>=required:met+=delta
+        elif deficient:
+            below+=delta
+            if since is None:since=left
+        else:uncertain+=delta
+        if since is not None and (not deficient or right==end):
+            stop=right if deficient else left
+            episodes+=1
+            longest=max(longest,stop-since)
+            if len(examples)<10:
+                examples.append(dict(start=p.stamp(since,zone),end_exclusive=p.stamp(stop,zone),duration_ms=(stop-since)/MS))
+            since=None
+        left=right
+        if left<end:
+            for i,x in enumerate(current):
+                if x[1]==left:current[i]=next(streams[i])
+    known=sum(histogram)
+    check(met+below+uncertain==end-start and known<=met+below,'invalid group totals')
+    return dict(by_active_count_ms=[v/MS for v in histogram],count_unknown_ms=(end-start-known)/MS,
+                complete=known==end-start,required=required,met_ms=met/MS,below_ms=below/MS,
+                uncertain_ms=uncertain/MS,below_segments=episodes,longest_below_ms=longest/MS if episodes else None,
+                first_segments=examples)
+
+def group_duty(key,digest,period,channels,required):
+    check(2<=len(channels)<=16 and 1<=required<=len(channels),'select 2..16 channels and a valid minimum active count')
+    check(len({x.archive_id for x in channels})==len({x.label.casefold() for x in channels})==len(channels),
+          'expected unique channel IDs and labels')
+    check(all(x.label.isprintable() and x.label.strip()==x.label and x.short_ms is None for x in channels),
+          'plain labels required, omit short_ms for groups')
+    a,b=p.bounds(period)
+    start,end=p.ticks(a),p.ticks(b)
+    def read(db):
+        budget=[500000]
+        inputs=[]
+        streams=[]
+        for ch in channels:
+            meta,gaps,stats=metadata(db,ch,start,end)
+            inputs.append(dict(**ch.model_dump(exclude_none=True),parameter=meta[0][0],context=stats))
+            rows=samples(db,ch,start,end,budget,stats)
+            streams.append(spans(rows,gaps,start,end,ch.max_gap_ms*MS))
+        result=aggregate_group(streams,start,end,required,a.tzinfo)
+        # Include trailing context in record limits and diagnostics.
+        for stream in streams:
+            for _ in stream:pass
+        return dict(**result,start=a.isoformat(),end_exclusive=b.isoformat(),duration_ms=(end-start)//MS,
+                    period=period.model_dump(),channels=inputs,
+                    scope='Counts selected binary inputs, not physical devices. Only intervals bounded by usable samples. Unknowns may still allow a conclusive minimum count.')
+    result=p.archive_read(p.archive_file(key),read)
+    check(result['archive_sha256']==digest,'archive changed')
+    return result
+
 def integrate_pair(rates,states,start,end,method,per):
     from math import fsum
     scale=p.TICKS*{'second':1,'minute':60,'hour':3600}[per]
