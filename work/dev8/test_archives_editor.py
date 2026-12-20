@@ -196,6 +196,29 @@ async def analog_check(rev,level,screen,trend,lab,outputs):
                 print('Manual axis evidence',field,flush=True)
                 assert field['outside']==['below','above'] and field['signal']==level and field['unique_good']>=4
                 assert field['minimum']['value']<200 and field['maximum']['value']>800
+            if '--fit' in sys.argv:
+                audit.update(max_gap_ms=12000)
+                options=dict(expected_revision=child,screen=screen,trend=trend,pens=[item['id']],snapshot=snapshot,
+                             padding_percent=5,step=10.0)
+                proposal=await call('native_pen_axis_preview',**options)
+                assert proposal['valid'] and not proposal['saved'] and len(proposal['changes'])==2,proposal
+                assert {x['field'] for x in proposal['changes']}=={'min_y','max_y'}
+                change=dict(expected_revision=child,batch=proposal['batch'])
+                plan=await call('native_design_plan',**change)
+                fitted=await call('native_design_apply',**change,plan_id=plan['plan_id'])
+                version=fitted['revision']
+                verified=await pens(version)
+                updated=next(x['values'] for x in verified if x['id']==item['id'])
+                assert updated['min_y']<=field['minimum']['value']<field['maximum']['value']<=updated['max_y']
+                assert [x['id'] for x in verified]==[x['id'] for x in opened]
+                assert [x['values']['source_id'] for x in verified]==[x['values']['source_id'] for x in opened]
+                same=await call('native_pen_axis_preview',**dict(options,expected_revision=version))
+                assert same['valid'] and same['batch'] is None and same['unchanged']==options['pens']
+                print('PASS archive fit, unchanged sources and second preview',updated['min_y'],updated['max_y'],flush=True)
+                undo_fit=dict(expected_revision=version,target_revision=child)
+                back=await call('native_restore_plan',**undo_fit)
+                assert (await call('native_restore_apply',**undo_fit,plan_id=back['plan_id']))['switched']
+                assert await pens(child)==opened
         restore=dict(expected_revision=child,target_revision=rev)
         undo=await call('native_restore_plan',**restore)
         assert (await call('native_restore_apply',**restore,plan_id=undo['plan_id']))['switched']

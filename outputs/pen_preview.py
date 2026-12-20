@@ -336,6 +336,54 @@ def history(result,data,coverage):
     result['scope']='Pinned direct pen histories. Extrema use unique good samples only, including partial windows. Axis diagnostics do not model rendering or line interpolation.'
     return result
 
+def fit_manual(data,reviewed,ids,padding_percent,step):
+    from decimal import Decimal,ROUND_CEILING,ROUND_FLOOR
+    from math import isfinite
+    d.w.unique(ids,16)
+    d.check(0<=padding_percent<=50 and isfinite(step) and 1e-6<=step<=1e9,'padding 0..50 percent and step 0.000001..1e9 required')
+    history=reviewed['history']
+    d.check(history['audit'].get('max_gap_ms') is not None,'set max_gap_ms for a verified window')
+    d.check(not any(f['code']=='reference_count_mismatch' for f in reviewed['findings']),'ambiguous pen references')
+    rows={x['id']:x for x in data['items']}
+    facts={r['pen']:r for r in history['pens']}
+    patches=[]
+    kept=[]
+    unit=Decimal(str(step))
+    for key in ids:
+        d.check(key in rows and key in facts,'unknown trend pen')
+        item=rows[key]
+        fact=facts[key]
+        v=item['values']
+        d.check(item['scope']=='project' and v.get('visible') is True and not v.get('group') and
+                v.get('autoscale') is False and fact['axis'] in ('outside','inside_observed'),
+                'select visible independent manual project pens')
+        d.check(fact['passed'] and fact['unique_good']>=2,'insufficient or incomplete archive evidence')
+        if not fact['outside']:
+            kept.append(key)
+            continue
+        low,high=(Decimal(str(fact[k]['value'])) for k in ('minimum','maximum'))
+        d.check(-10**10<=low<=high<=10**10,'history outside editor limits')
+        old_low,old_high=(Decimal(str(v[k])) for k in ('min_y','max_y'))
+        pad=max(high-low,old_high-old_low)*padding_percent/100
+        fields={}
+        if low<old_low:fields['min_y']=float(((low-pad)/unit).to_integral_value(rounding=ROUND_FLOOR)*unit)
+        if high>old_high:fields['max_y']=float(((high+pad)/unit).to_integral_value(rounding=ROUND_CEILING)*unit)
+        d.check(all(abs(t)<=1e10 for t in fields.values()),'expanded axis outside editor limits')
+        patches.append(Patch(id=key,fields=fields,expected={k:v[k] for k in ('min_y','max_y','source_id','autoscale')}))
+    result=preview(data['revision'],data['trend'],patches,Snapshot.model_validate(data)) if patches else dict(
+        valid=True,revision=data['revision'],trend=data['trend'],changes=[],batch=None,confirmations=[],warnings=[],errors=[],next_step=None)
+    result.update(source='closed_archive',archive_sha256=history['archive_sha256'],audit=history['audit'],
+                  unchanged=kept,saved=False,step=step,padding_percent=padding_percent,evidence=[facts[i] for i in ids])
+    return result
+
+def axis_preview(rev,trend,screen,ids,snapshot,padding_percent,step,read_db):
+    if __package__:from .native_inspect import archive_coverage
+    else:from native_inspect import archive_coverage
+    data=d.pens(rev,trend)
+    coverage=archive_coverage(rev,[screen],[],read_db,snapshot=snapshot)
+    reviewed=history(trend_review(data,coverage),data,coverage)
+    return fit_manual(data,reviewed,ids,padding_percent,step)
+
 def review(rev,trend,screen,read_db,snapshot=None):
     if __package__:from .native_inspect import archive_coverage
     else:from native_inspect import archive_coverage
