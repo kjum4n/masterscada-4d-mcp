@@ -1,0 +1,120 @@
+"""Bounded BOOL transition tables for independent native diagrams."""
+if __package__:from . import native_program as n
+else:import native_program as n
+check=n.check
+P='MasterSCADA.Program.'
+
+def ladder(graph,names,output):
+    check(len(graph['nodes'])==1 and not graph['edges'] and graph['nodes'][0]['kind']==P+'PowerLine','one contact line required')
+    line=graph['nodes'][0]['children'] or []
+    check(2<=len(line)<=25,'select a contact network with one coil')
+    coil=line[-1]
+    check(coil['kind']==P+'Coil' and coil['reference']==output and coil['value'] in ('None','Inverse'),'expected one BOOL coil')
+    seen=set()
+    def contact(row):
+        pin=row.get('reference')
+        check(row['kind']==P+'Contact' and row['value'] in ('None','Inverse') and
+              (pin in names or pin==output),'unsupported contact reference or modifier')
+        seen.add(pin)
+        return dict(variable=names.get(pin,'OutputQ'),mode=row['value'])
+    parts=[]
+    for item in line[:-1]:
+        if item['kind']==P+'PowerBranch':
+            arms=item['children'] or []
+            check(2<=len(arms)<=8 and all(a['kind']==P+'PowerLine' and 1<=len(a['children'] or [])<=16 for a in arms),'unsupported branch')
+            parts.append(dict(branches=[[contact(x) for x in arm['children']] for arm in arms]))
+        else:parts.append(contact(item))
+    check(set(names)<=seen,'unused inputs')
+    spec=n.dg.Spec(language='LAD',owner='ContactBench',name='LadderTest',inputs=list(names.values()),outputs=['OutputQ'],
+                   rungs=[dict(parts=parts,coil='OutputQ',mode=coil['value'])])
+    def evaluate(values,previous):
+        def closed(c):
+            value=previous if c['variable']=='OutputQ' else values[c['variable']]
+            return value^(c['mode']=='Inverse')
+        return all(any(all(closed(c) for c in arm) for arm in item['branches']) if 'branches' in item else closed(item)
+                   for item in parts)^(coil['value']=='Inverse')
+    return spec,evaluate,output in seen
+
+def gates(graph,names,output):
+    check(1<=len(graph['nodes'])<=16,'select 1..16 boolean gates')
+    blocks=[]
+    sources=dict(names)
+    targets={output:'OutputQ'}
+    used=set(names)|{output}
+    for i,row in enumerate(graph['nodes']):
+        typ=row.get('type')
+        check(typ in ('AND','OR','XOR','NOT') and row['kind']==P+'POUTypeUsage','unsupported gate')
+        ports=row['ports'] or []
+        pins={p['port']['name']:p for p in ports}
+        check(len(ports)==len(pins) and set(pins)=={'En','EnO','Q',*n.dg.GATES[typ]} and
+              pins['En']['free'] and pins['En']['value']=='True','expected enabled, standard gate pins')
+        label='Gate'+str(i+1)
+        blocks.append(dict(name=label,type=typ,x=160+230*(i%4),y=70+180*(i//4)))
+        for k,pin in pins.items():
+            pid=pin['port']['id']
+            check(pid not in used,'duplicate port')
+            used.add(pid)
+            if k=='Q':sources[pid]=label+'.Q'
+            if k in n.dg.GATES[typ]:targets[pid]=label+'.'+k
+    wires=[]
+    for edge in graph['edges']:
+        first=edge.get('source') or {}
+        last=edge.get('target') or {}
+        check(edge.get('modifier') in (None,'','None') and first.get('id') in sources and
+              last.get('id') in targets,'unresolved, modified or unsupported gate connection')
+        wires.append(dict(source=sources[first['id']],target=targets[last['id']]))
+    check(set(names.values())<={w['source'] for w in wires},'unused inputs')
+    spec=n.dg.Spec(language='FBD',owner='GateBench',name='BooleanTest',inputs=list(names.values()),outputs=['OutputQ'],
+                   blocks=blocks,wires=wires)
+    n.dg.validate(spec)
+    lookup={w['target']:w['source'] for w in wires}
+    kinds={r['name']:r['type'] for r in blocks}
+    def evaluate(values,previous):
+        cache=dict(values)
+        def value(src):
+            if src in cache:return cache[src]
+            key=src.split('.')[0]
+            kind=kinds[key]
+            args=[value(lookup[key+'.'+arg]) for arg in n.dg.GATES[kind]]
+            result=(not args[0]) if kind=='NOT' else all(args) if kind=='AND' else any(args) if kind=='OR' else args[0]^args[1]
+            cache[src]=result
+            return result
+        return value(lookup['OutputQ'])
+    return spec,evaluate,False
+
+def vectors(graph):
+    pins=[p for p in graph['pins'] if p.get('key') not in ('En','EnO')]
+    inputs=sorted(p['id'] for p in pins if p['access']=='Input')
+    outs=[p['id'] for p in pins if p['access']=='Output']
+    check(1<=len(inputs)<=5 and len(outs)==1 and len(set(inputs+outs))==len(pins)
+          and all(p['type']=='BOOL' for p in pins),'select 1..5 BOOL inputs and one BOOL output')
+    names={key:'Input'+chr(65+i) for i,key in enumerate(inputs)}
+    check(graph['language'] in ('LAD','FBD'),'select LAD or FBD')
+    spec,fn,memory=(ladder if graph['language']=='LAD' else gates)(graph,names,outs[0])
+    check(not memory or len(inputs)<=3,'feedback requires up to three inputs')
+    vectors=[{v:bool(i&(1<<j)) for j,v in enumerate(names.values())} for i in range(2**len(names))]
+    forced={}
+    for v in vectors:
+        zero,one=fn(v,False),fn(v,True)
+        check(not zero or one,'oscillating feedback is unsupported')
+        if zero==one:forced.setdefault(zero,v)
+    check(not memory or len(forced)==2,'both coil states must be reachable by forcing inputs')
+    table=[]
+    frames=[]
+    def emit(v,expected):
+        t=30+5*len(frames)
+        frames.extend([n.st.Frame(scan=t,inputs=v),n.st.Frame(scan=t+6,expect={'OutputQ':expected})])
+        return t+6
+    for v in vectors:
+        for prior in ([False,True] if memory else [None]):
+            preparation=emit(forced[prior],prior) if memory else None
+            expected=fn(v,prior)
+            table.append(dict(inputs=v,previous=prior,expected=expected,prepare_scan=preparation,check_scan=emit(v,expected)))
+    request=n.dg.recipe(spec,frames=frames)
+    def judge(rows):return n.dg.evaluate(spec,frames,rows)
+    labels={p['id']:p.get('name') for p in pins}
+    preview=dict(language=spec.language,feedback=memory,vectors=table,checks=len(frames)//2,
+                 input_pins=[dict(id=k,name=labels[k],alias=v) for k,v in names.items()],
+                 output_pin=dict(id=outs[0],name=labels[outs[0]],alias='OutputQ'),
+                 scope='Steady BOOL values on supported local networks. No timing, task scheduling or field I/O model.')
+    return preview,request,judge,frames[-1].scan+18

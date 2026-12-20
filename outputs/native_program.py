@@ -142,7 +142,7 @@ def changes(snapshot,target,value):
     return delta,after
 
 def action(mode,revision,program,target=None,value=None,token=None):
-    if mode=='test':check(os.getenv('MS4D_TRUSTED_TEST_HOST')=='1','Runtime disabled')
+    if mode in ('test','vector_test'):check(os.getenv('MS4D_TRUSTED_TEST_HOST')=='1','Runtime disabled')
     with store.editor_lock():
         h=head()
         check(h['revision']==revision,'stale revision')
@@ -155,6 +155,12 @@ def action(mode,revision,program,target=None,value=None,token=None):
             info=dict(revision=revision,program=program,snapshot_id=digest)
             if mode=='read':return dict(info,diagram=before)
             if mode=='test':return dict(info,**bench(before))
+            if mode in ('vectors','vector_test'):
+                if __package__:from . import native_vectors
+                else:import native_vectors
+                table,req,judge,finish=native_vectors.vectors(before)
+                if mode=='vectors':return dict(info,**table)
+                return dict(info,table=table,**bench(before,(req,judge,finish)))
             delta,after=changes(before,target,value)
             plan=st.digest([store.VERSION,revision,h['files'],digest,delta])
             if mode=='plan':return dict(info,plan_id=plan,change=delta,unchanged=before==after)
@@ -178,8 +184,11 @@ def fixture(d):
     if any(x['type'] in ('TON','TOF','TP','CTU','R_TRIG','F_TRIG') for x in d['nodes']):return native_signals.stateful(d)
     return replay.arithmetic(d)
 
-def bench(d):
-    req,judge=fixture(d)
+def bench(d,replay=None):
+    if replay is None:
+        req,judge=fixture(d)
+        finish=118
+    else:req,judge,finish=replay
     source,base=store.checked('baseline')
     with store.stage_from(source,base['sha256']) as stage:
         created=store.invoke(stage.name,'apply',req)
@@ -188,6 +197,6 @@ def bench(d):
         check(not saved['changed'],'fixture readback failed')
         folder=st.build(store,stage)
         outputs=[[p['id'],p['name'],p['type']] for p in saved['results'][1]['parameters']]
-        result=demo_bench.run(store,folder,outputs,{'finish':[0,118]}, {},judge=judge)
+        result=demo_bench.run(store,folder,outputs,{'finish':[0,finish]}, {},judge=judge)
         return dict(scope='isolated reconstruction in Examples',source_project_executed=False,compiled=True,
                     plc_connections=0,runtime=result)

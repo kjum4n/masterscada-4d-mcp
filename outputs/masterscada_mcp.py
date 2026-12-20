@@ -1027,9 +1027,9 @@ def native_edit_apply(expected_revision:str,program_id:int,target_id:int,value:s
     return native.action("apply",expected_revision,program_id,target_id,value,plan_id)
 
 @server.tool()
-def native_logic_test(expected_revision:str,program_id:int)->dict:
-    """Opt-in isolated Runtime replay of supported arithmetic or contact logic using generated signals in Examples. Never runs the source project. Service ports bind all interfaces."""
-    return native.action("test",expected_revision,program_id)
+def native_logic_test(expected_revision:str,program_id:int,exhaustive:StrictBool=False)->dict:
+    """Opt-in isolated Runtime replay of supported arithmetic or contact logic using generated signals in Examples. Set exhaustive=true for the supported native_logic_vectors table. Never runs the source project. Service ports bind all interfaces."""
+    return native.action("vector_test" if exhaustive else "test",expected_revision,program_id)
 
 if __package__:from . import native_topology as topology,native_batch
 else:import native_topology as topology,native_batch
@@ -1746,7 +1746,7 @@ runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archiv
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
 runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_archive_paths runtime_quality_review runtime_state_summary runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_alarm_journal runtime_trend_table runtime_period_preview runtime_change_preview runtime_matrix_preview""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
-native_programs native_read native_diagram_compare native_algorithm_read native_algorithm_diagnose native_object_library native_instance_link_plan native_instance_settings_preview native_dependencies native_library native_library_browse
+native_programs native_read native_diagram_compare native_logic_vectors native_algorithm_read native_algorithm_diagnose native_object_library native_instance_link_plan native_instance_settings_preview native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history archive_items archive_trend_set archive_event_journal archive_event_cycles archive_event_context archive_event_report native_journal_review native_archive_template_plan native_design_catalog native_design_read native_design_schema native_design_journal
 native_report_catalog native_report_read native_report_sources native_report_processing_check native_report_binding_check native_report_reference_check native_report_filter_review native_report_compare native_report_audit
 native_screen_report_check native_screen_bindings native_screen_route_diff native_screen_owner_check native_popup_routes native_screen_pair_suggest native_screen_pattern_preview native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_pen_theme native_instance_archive_map native_template_archives native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
@@ -1761,7 +1761,7 @@ EDITOR_TOOLS={
     'logic':_COMMON_OFFLINE+"""demo_rollback demo_st_catalog demo_st_plan demo_st_apply demo_st_inspect demo_st_verify
 demo_diagram_catalog demo_diagram_preview demo_fbd_plan demo_lad_plan demo_diagram_apply demo_diagram_inspect demo_diagram_verify
 demo_block_create_plan demo_block_list demo_block_patch_plan demo_block_patch_apply
-native_programs native_read native_diagram_compare native_edit_plan native_edit_apply native_patch_plan native_layout_plan native_patch_apply
+native_programs native_read native_diagram_compare native_logic_vectors native_edit_plan native_edit_apply native_patch_plan native_layout_plan native_patch_apply
 native_enum_plan native_enum_apply native_library native_library_browse native_algorithm_read native_algorithm_diagnose native_algorithm_plan native_algorithm_apply""".split(),
     'objects':_COMMON_OFFLINE+"""native_object_library native_object_plan native_object_apply
 native_archive_template_plan native_archive_template_apply native_instance_link_plan native_instance_link_apply native_template_defaults_plan native_template_defaults_apply native_instance_archive_map native_template_archives native_template_archive_plan native_template_archive_apply native_instance_settings_preview native_equipment_screen native_equipment_panel_plan native_equipment_panel_apply
@@ -2143,6 +2143,11 @@ def archive_event_export(archive:str,archive_sha256:str,period:periods.Period,re
 def native_diagram_compare(expected_revision:str,program_ids:list[StrictInt],depth:StrictInt=1,offset:StrictInt=0,limit:StrictInt=25)->dict:
     """Compare 1..8 existing LAD/FBD programs to an ancestor up to 16 revisions back. Separate positions, element order, pin values and directed wire edits. Does not execute programs."""
     return inspect_native.diagram_compare(expected_revision,program_ids,depth,offset,limit)
+
+@server.tool(annotations=READ_ONLY)
+def native_logic_vectors(expected_revision:str,program_id:StrictInt)->dict:
+    """Enumerate steady-state results for a single LAD line or standard FBD AND/OR/XOR/NOT network. 1..5 BOOL inputs and one output. LAD self-hold up to 3 inputs, including both prior states. No execution."""
+    return native.action('vectors',expected_revision,program_id)
 
 if __name__=="__main__":
     main()
