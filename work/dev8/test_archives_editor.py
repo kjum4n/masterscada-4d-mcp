@@ -92,6 +92,16 @@ async def run(rev,ids,template,screen,trend,lab,outputs):
                 assert not proof['snapshot']['passed'] and [r['state'] for r in rows].count('disabled')==2
                 field=next(r for r in rows if r['signal']==ids[2])
                 assert field['passed'] and field['evidence']['unique_good']==total,field
+                from datetime import datetime,timezone,timedelta
+                start=datetime.fromtimestamp(window['start_ms']/1000,timezone.utc)-timedelta(minutes=5)
+                channel=next(x for x in meta['items'] if x['parameter']==ids[2])
+                period=dict(kind='shift',date=start.date().isoformat(),start=start.strftime('%H:%M'),hours=1,offset_minutes=0)
+                report=await review('archive_duty_report',archive='pens',archive_sha256=meta['archive_sha256'],period=period,
+                                    channels=[dict(archive_id=channel['archive_id'],label='Fault',max_gap_ms=30000,short_ms=30000)])
+                row=report['channels'][0]
+                print('Duty on stopped copy',row,flush=True)
+                assert row['active_ms']>0 and row['completed']>=1 and row['short_cycles']>=1 and row['unknown_ms']>0
+                assert row['context']['non_binary']==0 and row['starts']>=1 and row['stops']>=1
                 print('PASS closed screen pen counts, two disabled sources',total,flush=True)
         restore=dict(expected_revision=updated,target_revision=rev)
         undo=await call('native_restore_plan',**restore)
