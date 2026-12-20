@@ -94,6 +94,9 @@ async def test(root):
                 insert into items values(1,23,'Gauge',null,null),(2,27,'Pump',null,null);
                 create table data_raw(archive_itemid,layer,source_time,value,status_code);
                 create table skipped_data_regions(archive_itemid,layer,t_start,t_end);""")
+                db.execute("insert into items values(3,28,'Level',null,null)")
+                for t,v in [(5000,2),(10000,4),(30000,3),(40000,2)]:
+                    db.execute('insert into data_raw values(3,0,?,?,0)',(origin+t,v))
                 for when,status in [(9999,0),(10000,0),(10001,0),(10001,1),(14000,0x00A80000)]:
                     db.execute('insert into data_raw values(1,0,?,34,?)',(origin+when,status))
                 db.execute('insert into data_raw values(2,0,?,0,0)',(origin+9998,))
@@ -109,6 +112,19 @@ async def test(root):
             assert x['after']['duplicate'] and not x['after']['usable'] and x['after']['value'] is None
             assert y['before']['skipped'] and not y['before']['usable'] and y['after'] is None
             assert second['signals'][0]['exact']['duplicate'] and second['signals'][0]['after']['shutdown']
+            rule=dict(archive_alarm=1,archive_id=3,direction='high',threshold=4.0,hysteresis=1.0,max_gap_ms=3,radius_ms=4)
+            async def audit(**kwargs):
+                base={k:v for k,v in args.items() if k not in ('archive_ids','radius_ms','record_ids')}
+                return await call('archive_event_thresholds',**dict(dict(base,record_ids=[1,6],rule=rule),**kwargs))
+            matched=await audit()
+            assert matched['observed']==2
+            assert [r['intervals'][0]['to_ms'] for r in matched['records']]==[0,0]
+            shared=await audit(record_ids=[1,3])
+            assert all(x['status']=='shared' for x in shared['records']) and not shared['observed']
+            await audit(record_ids=[1,2],error='specified archive alarm')
+            await audit(data_sha256='stale',error='data archive changed')
+            await audit(events_sha256='stale',error='event archive changed')
+            await audit(record_ids=[1,1],error='distinct')
             await context(archive_ids=[1,1],error='distinct')
             await context(record_ids=[42],error='unknown or duplicate')
             await context(events_sha256='bad',error='event archive changed')

@@ -1,6 +1,7 @@
 """Read only an independent schema-14 event snapshot. Never request operator metadata."""
 from math import isfinite
-from pydantic import Field,StrictInt
+from typing import Literal
+from pydantic import Field,StrictInt,StrictFloat
 if __package__:from . import periods as p
 else:import periods as p
 check=p.check
@@ -131,6 +132,94 @@ def context(events_key,events_sha256,records,data_key,data_sha256,ids,radius_ms)
     check(str(event['project_guid']).lower()==str(data['project_guid']).lower(),'different archive projects')
     return dict(data,event_archive_sha256=events_sha256,radius_ms=radius_ms,
                 scope='Exact tick offsets without interpolation. Matching project identifiers do not prove a common run or causality.')
+
+class ThresholdRule(p.Strict):
+    archive_alarm:StrictInt=Field(gt=0,lt=2**63)
+    archive_id:StrictInt=Field(gt=0,lt=2**63)
+    direction:Literal['high','low']
+    threshold:StrictFloat=Field(ge=-1e15,le=1e15)
+    hysteresis:StrictFloat=Field(default=0.0,ge=0,le=1e15)
+    max_gap_ms:StrictInt=Field(ge=1,le=600000)
+    radius_ms:StrictInt=Field(ge=1,le=600000)
+
+def threshold_edges(rows,gaps,t,op,rule):
+    from itertools import groupby
+    sign=1 if rule.direction=='high' else -1
+    state=None
+    previous=None
+    edges=[]
+    broken=usable=pairs=0
+    for when,group in groupby(rows,key=lambda x:x[0]):
+        check(type(when) is int,'invalid archive timestamp')
+        items=list(group)
+        _,x,code=items[0]
+        if len(items)!=1 or type(code) is not int or code!=0 or type(x) not in (float,int) or not isfinite(x):
+            broken+=1
+            previous=state=None
+            continue
+        usable+=1
+        if previous is not None:
+            if when-previous[0]>rule.max_gap_ms*10000 or any(a<=when and b>=previous[0] for a,b in gaps):
+                broken+=1
+                state=None
+            else:pairs+=1
+        distance=sign*(x-rule.threshold)
+        current=True if distance>=0 else False if distance < -rule.hysteresis else state
+        if state is not None and current!=state and current==(op==1):
+            edges.append(dict(before=previous[1],after=x,from_ms=(previous[0]-t)/10000,to_ms=(when-t)/10000))
+        state=current
+        previous=when,x
+    status='multiple' if len(edges)>1 else 'observed' if edges else 'incomplete' if broken or not pairs else 'not_observed'
+    return dict(status=status,candidates=len(edges),intervals=edges,usable=usable,breaks=broken)
+
+def thresholds(events_key,events_sha256,records,data_key,data_sha256,rule):
+    check(1<=len(records)<=32 and len(set(records))==len(records) and all(0<x<2**63 for x in records),
+          'select 1..32 distinct positive record IDs')
+    check(events_key.casefold()!=data_key.casefold(),'expected two archive keys')
+    span=rule.radius_ms*10000
+    def selected(db):
+        rows=[]
+        for rid in records:
+            found=db.execute('select Time,UpdateType,ArchiveAlarmId from events_recs where RecId=? limit 2',(rid,)).fetchall()
+            check(len(found)==1,'unknown or duplicate event record')
+            t,op,alarm=found[0]
+            check(all(type(x) is int for x in (t,op,alarm)) and ORIGIN<=t<2**63-span and op in (1,2)
+                  and alarm==rule.archive_alarm,'select transitions for the specified archive alarm')
+            gap=bool(db.execute('select 1 from skipped_events_intervals where t_begin<=? and t_end>=? limit 1',(t,t)).fetchone())
+            rows.append((rid,t,op,gap))
+        return dict(selected=rows)
+    event=p.archive_read(p.archive_file(events_key),selected,events=True)
+    check(event['archive_sha256']==events_sha256,'event archive changed')
+    def read(db):
+        key=rule.archive_id
+        check(len(db.execute('select id from items where id=? limit 2',(key,)).fetchall())==1,'unknown or duplicate archive ID')
+        result=[]
+        used={}
+        for rid,t,op,gap in event['selected']:
+            args=(key,t-span,t+span)
+            rows=db.execute("""select source_time,value,status_code from data_raw where layer=0 and archive_itemid=?
+                               and source_time between ? and ? order by source_time limit 4097""",args).fetchall()
+            gaps=db.execute("""select t_start,t_end from skipped_data_regions where layer=0 and archive_itemid=?
+                               and t_end>=? and t_start<=? limit 101""",args).fetchall()
+            check(len(rows)<=4096 and len(gaps)<=100 and all(type(a) is type(b) is int and a<=b for a,b in gaps),
+                  'invalid regions or too many samples, reduce radius')
+            finding=threshold_edges(rows,gaps,t,op,rule)
+            if gap:finding['status']='event_gap'
+            for edge in finding['intervals']:
+                used.setdefault((op,t+round(edge['to_ms']*10000)),[]).append(finding)
+            finding['intervals']=finding['intervals'][:8]
+            finding.update(record_id=rid,event=utc(t),transition='activation' if op==1 else 'clear')
+            result.append(finding)
+        for matches in used.values():
+            if len(matches)>1:
+                for finding in matches:
+                    if finding['status']=='observed':finding['status']='shared'
+        return dict(records=result,observed=sum(r['status']=='observed' for r in result))
+    data=p.archive_read(p.archive_file(data_key),read)
+    check(data['archive_sha256']==data_sha256,'data archive changed')
+    check(str(event['project_guid']).lower()==str(data['project_guid']).lower(),'different archive projects')
+    return dict(data,event_archive_sha256=events_sha256,rule=rule.model_dump(),
+                scope='Transitions observed between archived samples in the selected neighborhood. Only supplied records checked. No interpolation or causal inference.')
 
 def pair(rows,skipped):
     buckets={}

@@ -48,6 +48,16 @@ async def test(rev,sources,signals,lab):
                     context=await read('archive_event_context',events='events',events_sha256=pin['archive_sha256'],
                                        record_ids=events,data='values',data_sha256=index['archive_sha256'],archive_ids=[key])
                     assert [r['record_id'] for r in context['records']]==events
+                    first_alarm=next(x['id'] for x in alarms if sources[0] in [r['id'] for r in x['providers']])
+                    related=[r for r in cycles['cycles'] if r['item_id']==first_alarm]
+                    assert len(related)>=2
+                    ids=[i for r in related for i in (r['activation_id'],r['clear_id'])]
+                    audit=await read('archive_event_thresholds',events='events',events_sha256=pin['archive_sha256'],
+                                     record_ids=ids,data='values',data_sha256=index['archive_sha256'],
+                                     rule=dict(archive_alarm=related[0]['archive_alarm'],archive_id=key,direction='high',
+                                               threshold=400.0,max_gap_ms=2500,radius_ms=2900))
+                    print('Observed level crossings',[(r['transition'],r['status'],r['intervals']) for r in audit['records']],flush=True)
+                    assert audit['observed']==len(ids)
                     spans=[r['signals'][0] for r in context['records']]
                     assert all(r['before'] and r['before']['usable'] and r['before']['offset_ms']<0 for r in spans),spans
                     assert all(r['after'] and r['after']['usable'] and r['after']['offset_ms']>0 for r in spans),spans
