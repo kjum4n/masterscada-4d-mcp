@@ -19,6 +19,10 @@ def main():
         raise RuntimeError('The offline editor uses Windows file locks. Run on Windows x64.')
     with tempfile.TemporaryDirectory(prefix='mcp-synthetic-') as tmp:
         temp = Path(tmp).resolve()
+        readme = ROOT / 'README.md'
+        if readme.resolve() != readme or not readme.is_file() or readme.stat().st_nlink != 1:
+            raise RuntimeError('Expected an independent README.md')
+        shutil.copyfile(readme, temp / readme.name)
         for folder in ('outputs', 'work/dev8', 'work/dev8/host'):
             source = ROOT / folder
             dest = temp / folder

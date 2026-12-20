@@ -39,9 +39,16 @@ async def test(rev,sources,signals,lab):
                 (lab/'archives').mkdir(exist_ok=True)
                 shutil.copyfile(s.local(folder/'bench/EventsData.db'),lab/'archives/events.db')
                 shutil.copyfile(s.local(folder/'bench/data.db'),lab/'archives/values.db')
-                async with client.connect(profile='review') as (_,read):
+                async with client.connect(profile='archives') as (_,read):
+                    summary=await read('archive_overview',data='values',events='events')
+                    assert summary['pair_state']=='overlap' and summary['intersection']['span_ms']>0
+                    assert summary['events']['activated']>=4 and summary['events']['cleared']>=4
+                    assert summary['data']['status_zero']>=4
+                    print('PASS two local archives',summary['events']['records'],summary['data']['records'],summary['intersection']['span_ms'],flush=True)
                     pin,cycles=await closed_events(read,[r['id'] for r in alarms])
                     index=await read('archive_items',archive='values')
+                    assert summary['data']['archive_sha256']==index['archive_sha256']
+                    assert summary['events']['archive_sha256']==pin['archive_sha256']
                     level=next(r['id'] for r in signals if r['name']=='Level')
                     key=next(r['archive_id'] for r in index['items'] if r['parameter']==level)
                     events=[c['clear_id'] for c in cycles['cycles'][:4]]

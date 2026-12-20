@@ -104,6 +104,17 @@ async def test(root):
                 db.commit()
             args=dict(events='events',events_sha256=pin,data='values',record_ids=[1,3],archive_ids=[1,2],radius_ms=1,
                       data_sha256=(await call('archive_items',archive='values'))['archive_sha256'])
+            pair=await call('archive_overview',data='values',events='events')
+            assert pair['pair_state']=='overlap' and pair['intersection']['span_ms']==3
+            assert pair['data']['records']==10 and pair['data']['status_zero']==8
+            assert pair['data']['shutdown_markers']==1 and pair['data']['remaining_statuses']==1
+            assert pair['events']['activated']==6 and pair['events']['cleared']==3
+            assert pair['data']['archive_sha256']==args['data_sha256'] and pair['events']['archive_sha256']==pin
+            assert 'PRIVATE_LABEL' not in str(pair) and 'Давление' not in str(pair)
+            single=await call('archive_overview',events='events')
+            assert single['pair_state']=='single' and single['events']['window']['stop_ms']==5
+            await call('archive_overview',events='events',data='Events',error='different copies')
+            await call('archive_overview',events='values',error='unsupported event archive')
             async def context(**kw):
                 return await call('archive_event_context',**dict(args,**kw))
             first,second=(await context())['records']
@@ -134,7 +145,16 @@ async def test(root):
                 db.commit()
             new=(await call('archive_items',archive='values'))['archive_sha256']
             await context(data_sha256=new,error='different archive projects')
+            async def state(sql):
+                with closing(sqlite3.connect(other)) as db:
+                    db.executescript(sql)
+                    db.commit()
+                return (await call('archive_overview',events='events',data='values'))['pair_state']
+            assert await state('')=='different_projects'
+            assert await state("update sys_props set value='fixture' where name='ProjectID2'; update data_raw set source_time=source_time+100000;")=='disjoint'
+            assert await state("delete from data_raw")=='empty'
             path.with_suffix('.db-wal').touch()
+            await call('archive_overview',events='events',error='closed standalone')
             await journal(error='closed standalone')
 with tempfile.TemporaryDirectory() as tmp:asyncio.run(test(Path(tmp).resolve()))
 print('PASS schema 14, event pages, exact keys, incomplete pairs, identity exclusion, gap flags and WAL rejection')

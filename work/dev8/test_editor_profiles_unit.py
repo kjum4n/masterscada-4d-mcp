@@ -39,6 +39,13 @@ async def check():
             if profile=='objects':await call('native_instance_settings_preview',expected_revision='x',template_id=0,
                                              parameters=[1],targets=[2],error='select positive IDs')
             print('PASS offline editor profile',profile,len(names),'tools, matching schemas and annotations')
+    import re
+    public=(entry.parent.parent/'README.md').read_text(encoding='utf-8')
+    documented=re.findall(r'^\| `--profile ([a-z]+)` \| ([0-9]+) \|',public,re.M)
+    scopes=dict(**m.EDITOR_TOOLS,**m.LIMITED_TOOLS,bench=m.BENCH_TOOLS,full=full)
+    assert len(documented)==len(scopes) and {k:int(v) for k,v in documented}=={k:len(v) for k,v in scopes.items()}
+    assert all(len(set(names))==len(names) for names in scopes.values())
+    print('PASS documented profile counts and unique registrations')
     summary=cli('--list-tools')
     assert summary['profile']=='full' and summary['total']==len(full)
     assert {t['name'] for t in summary['tools'] if t['read_only']}==READ

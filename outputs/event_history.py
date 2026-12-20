@@ -7,6 +7,53 @@ else:import periods as p
 check=p.check
 ORIGIN=p.ticks(p.datetime(1970,1,1,tzinfo=p.timezone.utc))
 
+def overview(data=None,events_key=None):
+    """No operator details, values, event texts or project files. Bounds use physical records."""
+    check(data is not None or events_key is not None,'supply a data or event archive key')
+    if data is not None and events_key is not None:check(data.casefold()!=events_key.casefold(),'select two different copies')
+    def scan(db,event):
+        if event:
+            n,a,b,untyped,raised,cleared=db.execute("""select count(*),min(Time),max(Time),
+                count(case when typeof(Time)!='integer' then 1 end),count(case when UpdateType=1 then 1 end),
+                count(case when UpdateType=2 then 1 end) from events_recs""").fetchone()
+            details=dict(activated=raised,cleared=cleared,other=n-raised-cleared,
+                         alarm_entries=db.execute('select count(*) from events_alarms').fetchone()[0],
+                         skipped=db.execute('select count(*) from skipped_events_intervals').fetchone()[0])
+        else:
+            n,a,b,untyped,good,stops=db.execute("""select count(*),min(source_time),max(source_time),
+                count(case when typeof(source_time)!='integer' then 1 end),
+                count(case when typeof(status_code)='integer' and status_code=0 then 1 end),
+                count(case when status_code=0x00A80000 then 1 end) from data_raw where layer=0""").fetchone()
+            details=dict(status_zero=good,shutdown_markers=stops,remaining_statuses=n-good-stops,
+                         items=db.execute('select count(*) from items').fetchone()[0],
+                         skipped=db.execute('select count(*) from skipped_data_regions where layer=0').fetchone()[0],
+                         field_paths=any(c[1].lower()=='path' for c in db.execute('pragma table_info(items)')))
+        check(not untyped and (not n or ORIGIN<=a<=b<ORIGIN+253402300800000*10000),'unexpected archive time')
+        return dict(records=n,first_tick=a,last_tick=b,**details)
+    def bounds(a,b):
+        if a is None or a>b:return None
+        return dict(start=utc(a),last=utc(b),start_ms=millis(a),stop_ms=millis(b)+1,span_ms=(b-a)/10000)
+    results={}
+    ranges=[]
+    identities=[]
+    for key,name,event in [(data,'data',False),(events_key,'events',True)]:
+        if key is None:continue
+        row=p.archive_read(p.archive_file(key),lambda db:scan(db,event),events=event)
+        a,b=row.pop('first_tick'),row.pop('last_tick')
+        identities.append(str(row.pop('project_guid')).strip().casefold())
+        if a is not None:ranges.append((a,b))
+        results[name]=dict(archive=key,window=bounds(a,b),**row)
+    state='single'
+    common=None
+    if len(identities)==2:
+        if not all(identities) or identities[0]!=identities[1]:state='different_projects'
+        elif len(ranges)!=2:state='empty'
+        else:
+            common=bounds(max(x[0] for x in ranges),min(x[1] for x in ranges))
+            state='overlap' if common else 'disjoint'
+    return dict(**results,pair_state=state,intersection=common,
+                scope='Layer 0 data and all journal rows. Bounds include bad quality. stop_ms is exclusive. Overlap of record ranges does not establish continuous data, matching revisions or a common run.')
+
 class Selection(p.Strict):
     start_ms:StrictInt|None=Field(default=None,ge=0,lt=253402300800000)
     stop_ms:StrictInt|None=Field(default=None,gt=0,le=253402300800000)

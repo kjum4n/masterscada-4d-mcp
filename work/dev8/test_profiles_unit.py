@@ -22,6 +22,11 @@ async def check():
             if profile=='runtime':
                 assert (await call('runtime_metrics'))['methods']=={}
                 await call('runtime_status',error='diagnostics disabled')
+            elif profile=='archives':
+                assert set(names)=={x for x in READ if x.startswith('archive_')}
+                await call('archive_overview',error='supply a data or event archive key')
+                for name in ('runtime_status','archive_event_export','archive_duty_export','archive_export'):
+                    await call(name,error='Unknown tool')
             else:
                 result=await call('modbus_map_check',rows=[dict(name='A',data_type='INT',region='INPUT_REGISTERS',address=1)])
                 assert result['valid']
