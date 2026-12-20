@@ -2116,9 +2116,12 @@ def archive_event_context(events:str,events_sha256:str,record_ids:list[StrictInt
 
 @server.tool(annotations=READ_ONLY)
 def archive_trend_set(archive:str,archive_sha256:str,pens:list[archive_trends.Pen],period:periods.Period,
-                      bins:StrictInt=24,output:Literal['data','svg']='data')->dict:
-    """Aligned shift, day or month buckets for 1..6 pens from a closed snapshot. Use archive_items IDs and hash. Keep extrema and last usable value. Optional static SVG returned inline, no interpolation."""
-    result=archive_trends.preview(archive,archive_sha256,pens,period,bins)
+                      bins:StrictInt=24,output:Literal['data','svg','coverage']='data',min_good:StrictInt|None=None)->dict:
+    """For output=coverage use 1..16 pens and optional minimum good samples per bin to display a density map. Aligned shift, day or month buckets for 1..6 pens from a closed snapshot. Use archive_items IDs and hash. Keep extrema and last usable value. Optional static SVG returned inline, no interpolation."""
+    grid=output=='coverage'
+    periods.check(min_good is None or (grid and 1<=min_good<=500000),'min_good requires coverage and 1..500000 samples')
+    result=archive_trends.preview(archive,archive_sha256,pens,period,bins,grid=grid)
+    if grid:return archive_trends.coverage(result,min_good or 1)
     if output=='svg':
         result['svg']=archive_trends.draw(result)
         for pen in result['pens']:del pen['buckets']

@@ -53,6 +53,21 @@ async def run(tmp):
             assert a['buckets'][9]['skipped'] and not a['buckets'][10]['skipped']
             assert b['minimum']['value']==b['maximum']['value']==3 and c['good']==0
             assert data['edges'][0].endswith('10:00:00.000000+10:00') and len(data['edges'])==13
+            grid=await show(output='coverage',min_good=2)
+            x,y,z=grid['pens']
+            assert grid['peak_zero_channels']==2 and grid['all_zero_bins']==0
+            assert x['states'][3:5]==['mixed','mixed'] and x['states'][7:10]==['empty','shutdown','skipped']
+            assert y['counts']=={'sparse':12} and z['counts']=={'empty':12}
+            assert ET.fromstring(grid['svg']).tag.endswith('svg') and 'Покрытие архива' in grid['svg']
+            two=await show(output='coverage',pens=[pens[0],pens[2]])
+            assert two['all_zero_bins']==1 and len(two['zero_good_runs'])==3
+            assert two['zero_good_runs'][1]['ids']==[1,3] and two['zero_good_runs'][1]['bins']==1
+            assert two['zero_good_runs'][1]['start']==two['edges'][7] and two['zero_good_runs'][1]['stop_exclusive']==two['edges'][8]
+            escaped=await show(output='coverage',pens=[dict(pens[0],label='<svg>&')])
+            assert '<svg>&' not in escaped['svg'] and '&lt;svg&gt;&amp;' in escaped['svg']
+            await show(output='data',min_good=3,error='min_good requires')
+            await show(output='coverage',min_good=0,error='min_good requires')
+            await show(output='coverage',pens=pens*6,error='768 cells')
             output=await show(output='svg')
             svg=output['svg']
             assert ET.fromstring(svg).tag.endswith('svg') and 'buckets' not in output['pens'][0]
