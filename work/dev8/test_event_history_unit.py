@@ -47,6 +47,20 @@ async def test(root):
             page=await journal(limit=3)
             assert 'PRIVATE_LABEL' not in str(page) and page['skipped_intervals']
             pin=page['archive_sha256']
+            async def repeats(**kw):
+                opts=dict(archive='events',archive_sha256=pin,interval_ms=1,min_count=2)
+                return await call('archive_event_repeats',**dict(opts,**kw))
+            frequent=await repeats()
+            assert frequent['partial'] and frequent['invalid_rows']==1 and frequent['ambiguous_rows']==2
+            assert frequent['groups_over_threshold']==1 and 'PRIVATE_LABEL' not in str(frequent)
+            a,b=frequent['groups']
+            assert a['item_id']==101 and a['peak_boundary_ids']==[1,3] and a['observed_reactivations']==0
+            assert b['item_id']==102 and b['activation_count']==1 and b['ambiguous_rows']==2
+            scoped=await repeats(selection=dict(start_ms=1,stop_ms=2,item_ids=[101]))
+            assert not scoped['partial'] and scoped['total_groups']==1
+            await repeats(archive_sha256='changed',error='event archive changed')
+            await repeats(interval_ms=0,error='interval')
+            await repeats(min_count=1,error='threshold')
             async def cycles(**opts):
                 return await call('archive_event_cycles',archive='events',archive_sha256=pin,selection=opts)
             rows=page['rows'][:]
@@ -153,6 +167,20 @@ async def test(root):
             assert await state('')=='different_projects'
             assert await state("update sys_props set value='fixture' where name='ProjectID2'; update data_raw set source_time=source_time+100000;")=='disjoint'
             assert await state("delete from data_raw")=='empty'
+            with closing(sqlite3.connect(path)) as db:
+                db.execute('delete from events_recs')
+                db.execute('delete from skipped_events_intervals')
+                db.execute('insert into events_alarms values(4,101)')
+                for rec,alarm,t,on,op in [(10,1,1,1,1),(11,1,2,1,2),(12,4,10001,10001,1),
+                                          (13,4,10004,10001,2),(14,1,20002,20002,1)]:
+                    db.execute('insert into events_recs(RecId,ArchiveAlarmId,Time,ActiveTime,InActiveTime,UpdateType,Severity,Message,Acked) values(?,?,?,?,?,?,?,?,?)',
+                               (rec,alarm,origin+t,origin+on,origin+t if op==2 else 0,op,3,'A',0))
+                db.commit()
+            pin=(await journal())['archive_sha256']
+            g=(await repeats())['groups'][0]
+            assert g['peak_in_interval']==2 and g['peak_boundary_ids']==[10,12]
+            assert g['observed_reactivations']==2 and g['shortest_return_ms']==0.9998
+            assert (await repeats(interval_ms=3,min_count=3))['groups_over_threshold']==1
             path.with_suffix('.db-wal').touch()
             await call('archive_overview',events='events',error='closed standalone')
             await journal(error='closed standalone')

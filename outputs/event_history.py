@@ -374,6 +374,69 @@ def alarm_export(key,digest,period,selection,report_id,fmt):
         return dict(report_id=report_id,archive_sha256=digest,partial=result['partial'],totals=result['totals'],
                     files={kind:p.write_artifact('proofs',kind,data) for kind,data in files.items()})
 
+def repeats(key,digest,interval_ms,min_count,selection=None):
+    from collections import defaultdict
+    check(1<=interval_ms<=86400000 and 2<=min_count<=5000,'expected interval 1..86400000 ms and threshold 2..5000')
+    q=selection or Selection()
+    span=validate(q)
+    def read(db):
+        rows,more,skipped=events(db,q,span,'cycles',0,5000)
+        check(not more,'select up to 5000 transitions')
+        groups=defaultdict(lambda:defaultdict(list))
+        ends=defaultdict(list)
+        invalid=0
+        for rec,alarm,item,t,on,off,op,sev,msg,_ in rows:
+            if not (item and item>0 and alarm>0 and on and ORIGIN<=on<=t and
+                    ((op==1 and on==t) or (op==2 and off==t))):
+                invalid+=1
+                continue
+            group=(item,sev,msg)
+            if op==1:groups[group][on].append((rec,alarm))
+            else:ends[group,alarm,on].append((rec,t))
+        result=[]
+        duplicates=0
+        for group,buckets in groups.items():
+            item,sev,msg=group
+            times=sorted(buckets)
+            valid=[]
+            peak=left=ambiguous=observed=0
+            first=last=shortest=previous=None
+            for t in times:
+                if len(buckets[t])!=1:
+                    ambiguous+=len(buckets[t])
+                    previous=None
+                    continue
+                rec,alarm=buckets[t][0]
+                valid.append((t,rec))
+                while t-valid[left][0]>interval_ms*10000:left+=1
+                if len(valid)-left>peak:
+                    peak=len(valid)-left
+                    first=valid[left]
+                    last=valid[-1]
+                if previous is not None:
+                    clears=ends[group,previous[1],previous[0]]
+                    if len(clears)==1 and clears[0][1]<=t:
+                        gap=t-clears[0][1]
+                        shortest=gap if shortest is None else min(shortest,gap)
+                        observed+=1
+                previous=(t,alarm)
+            duplicates+=ambiguous
+            result.append(dict(item_id=item,severity=sev,message=msg[:256],message_truncated=len(msg)>256,
+                               activation_count=len(valid),ambiguous_rows=ambiguous,peak_in_interval=peak,
+                               threshold_reached=peak>=min_count,peak_start=utc(first[0]) if first else None,
+                               peak_end=utc(last[0]) if last else None,
+                               peak_boundary_ids=[first[1],last[1]] if first else [],
+                               observed_reactivations=observed,shortest_return_ms=shortest/10000 if observed else None))
+        result.sort(key=lambda g:(-g['peak_in_interval'],-g['activation_count'],g['item_id'],-g['severity']))
+        return dict(groups=result[:50],groups_truncated=len(result)>50,total_groups=len(result),
+                    groups_over_threshold=sum(g['threshold_reached'] for g in result),
+                    interval_ms=interval_ms,min_count=min_count,invalid_rows=invalid,ambiguous_rows=duplicates,
+                    partial=bool(skipped or duplicates or invalid),skipped_intervals=skipped,
+                    scope='Peak unique activation times per item, full message and severity. Inclusive rolling window. Return gaps require a matching clear. Skips may hide other transitions. No inference of current activity.')
+    result=p.archive_read(p.archive_file(key),read,events=True)
+    check(result['archive_sha256']==digest,'event archive changed')
+    return result
+
 def cycles(key,archive_sha256,selection=None):
     q=selection or Selection()
     span=validate(q)

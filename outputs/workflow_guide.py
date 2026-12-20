@@ -29,7 +29,7 @@ GUIDES=(
     ('alarms','Активные аварии и повторные срабатывания','аварии журнал события runtime',
      'runtime_status runtime_active_alarms runtime_alarm_cycles runtime_alarm_repeats','Выберите период истории и проверьте полноту страниц. Без квитирования.'),
     ('events','Сверка порога аварии по журналу и архиву','аварии сообщения события причины',
-     'archive_overview archive_event_journal archive_find archive_event_thresholds archive_event_context',
+     'archive_overview archive_event_journal archive_event_repeats archive_find archive_event_thresholds archive_event_context',
      'Выберите закрытые копии двух архивов. Укажите правило, ID сообщений и связанный ряд значений.'),
     ('screens','Проверка привязок мнемосхемы и отчёта','мнемосхемы экраны индикаторы отчеты',
      'native_design_catalog native_screen_bindings native_report_catalog native_screen_report_check',

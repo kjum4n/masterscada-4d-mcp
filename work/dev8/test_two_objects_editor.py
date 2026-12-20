@@ -95,6 +95,11 @@ async def closed_events(read,ids):
     assert len(rows)>=8 and len({r['record_id'] for r in rows})==len(rows)
     assert {r['item_id'] for r in rows}==set(ids)
     pairs=await read('archive_event_cycles',**pin)
+    frequent=await read('archive_event_repeats',**pin,interval_ms=12000,min_count=2)
+    assert frequent['groups_over_threshold']==2 and {g['item_id'] for g in frequent['groups']}==set(ids)
+    assert all(g['observed_reactivations']>=1 and g['shortest_return_ms']>0 for g in frequent['groups'])
+    print('PASS closed repeat groups for identical messages',[(g['activation_count'],g['peak_in_interval'],
+           g['shortest_return_ms']) for g in frequent['groups']],flush=True)
     assert pairs['paired_count']>=4 and pairs['peak_concurrent']==2 and pairs['overlap_ms']>5000
     print('PASS closed schema-14 events',len(rows),pairs['paired_count'],pairs['overlap_ms'],flush=True)
 
