@@ -292,9 +292,55 @@ def trend_review(data,coverage=None):
                 **trend_inputs(output,coverage),
                 scope='Review hints only. Repeated signals and live-only displays may be intentional. No check of archived values.')
 
-def review(rev,trend,screen,read_db):
+def history(result,data,coverage):
+    from math import isfinite
+    archive=coverage['snapshot']
+    evidence={r['signal']:r for r in archive['signals'] if r['consumer']}
+    allowed={r['pen'] for r in result['pen_inputs']}
+    skipped={r['pen']:r['reason'] for r in result['skipped_pens']}
+    by_id={r['id']:r['values'] for r in data['items']}
+    mapping={}
+    items=[]
+    for pen in result['pens']:
+        key=pen['pen']
+        sid=pen['signal']
+        source=evidence.get(sid,{}) if key in allowed else {}
+        proof=source.get('evidence',{})
+        lower=proof.get('minimum')
+        upper=proof.get('maximum')
+        v=by_id[key]
+        axis='unknown'
+        exceed=[]
+        if v.get('autoscale') is True:axis='auto'
+        if v.get('autoscale') is False:
+            lo,hi=v.get('min_y'),v.get('max_y')
+            if not all(type(x) in (float,int) and isfinite(x) for x in (lo,hi)) or lo>=hi:axis='invalid'
+            elif lower is None or upper is None:axis='no_values'
+            else:
+                if lower['value']<lo:exceed.append('below')
+                if upper['value']>hi:exceed.append('above')
+                axis='outside' if exceed else 'inside_observed'
+        state=source.get('state',skipped.get(key,'unverified'))
+        record=dict(pen=key,signal=sid,visible=pen['visible'],archive_id=source.get('archive_id'),
+                    state=state,passed=bool(source.get('passed')),axis=axis,outside=exceed,minimum=lower,maximum=upper,
+                    unique_good=proof.get('unique_good',0),issues=proof.get('issues',[]),gaps_ms=proof.get('gaps_ms'))
+        items.append(record)
+        if exceed:result['findings'].append(dict(code='observed_outside_axis',pens=[key]))
+        if state=='failed':result['findings'].append(dict(code='archive_window_failed',pens=[key]))
+        if record['archive_id'] is not None:
+            mapping.setdefault(record['archive_id'],[]).append(key)
+    groups=[dict(archive_id=k,pens=v) for k,v in mapping.items()]
+    result['history']=dict(archive_sha256=archive['archive_sha256'],audit=archive['audit'],pens=items,
+                           series=groups,all_archives_passed=bool(items) and all(r['passed'] for r in items),
+                           outside_count=sum(bool(r['outside']) for r in items))
+    result['scope']='Pinned direct pen histories. Extrema use unique good samples only, including partial windows. Axis diagnostics do not model rendering or line interpolation.'
+    return result
+
+def review(rev,trend,screen,read_db,snapshot=None):
     if __package__:from .native_inspect import archive_coverage
     else:from native_inspect import archive_coverage
+    d.check(snapshot is None or screen is not None,'supply the owning screen with a snapshot')
     data=d.pens(rev,trend)
-    coverage=archive_coverage(rev,[screen],[],read_db) if screen is not None else None
-    return trend_review(data,coverage)
+    coverage=archive_coverage(rev,[screen],[],read_db,snapshot=snapshot) if screen is not None else None
+    result=trend_review(data,coverage)
+    return history(result,data,coverage) if snapshot is not None else result

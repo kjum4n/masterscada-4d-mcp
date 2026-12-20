@@ -800,6 +800,7 @@ def field_evidence(db,key,window,budget):
     from itertools import groupby
     count=bad=duplicates=unique=shutdowns=0
     first=last=last_shutdown=None
+    minimum=maximum=None
     widest=0
     for t,samples in groupby(rows,key=lambda row:row[0]):
         check(type(t) is int and start<=t<stop,'invalid archive timestamp')
@@ -818,6 +819,8 @@ def field_evidence(db,key,window,budget):
             else:usable=True
         duplicates+=n-1
         if n!=1 or not usable:continue
+        if minimum is None or value<minimum['value']:minimum=dict(value=value,source_ms=(t-origin)//10000)
+        if maximum is None or value>maximum['value']:maximum=dict(value=value,source_ms=(t-origin)//10000)
         if first is None:first=t
         else:widest=max(widest,t-last)
         last=t
@@ -835,6 +838,7 @@ def field_evidence(db,key,window,budget):
     if window.max_gap_ms is not None and gaps and any(v is not None and v>window.max_gap_ms for v in gaps.values()):
         issues.append('gap_over_limit')
     return dict(records=count,unique_good=unique,invalid=bad,duplicates=duplicates,skipped=skipped,
+                minimum=minimum,maximum=maximum,
                 shutdown_markers=shutdowns,last_shutdown_ms=last_shutdown,
                 first_ms=None if first is None else (first-origin)//10000,
                 last_ms=None if last is None else (last-origin)//10000,

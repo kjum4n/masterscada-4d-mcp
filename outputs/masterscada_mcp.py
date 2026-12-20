@@ -1733,9 +1733,9 @@ def native_pen_style_preview(expected_revision:str,trend:StrictInt,pen:StrictInt
     return pen_preview.style_template(expected_revision,trend,pen,targets,fields,target_trend)
 
 @server.tool(annotations=READ_ONLY)
-def native_trend_review(expected_revision:str,trend:StrictInt,screen:StrictInt|None=None)->dict:
-    """Review direct pen sources, color collisions, visibility and manual axis ranges. Supply the owning screen ID to cross-check stored archive settings and prepare runtime_batches for runtime_archive_check. Includes hidden pens."""
-    return pen_preview.review(expected_revision,trend,screen,read_db)
+def native_trend_review(expected_revision:str,trend:StrictInt,screen:StrictInt|None=None,snapshot:design.CoverageSnapshot|None=None)->dict:
+    """Supply screen and snapshot for closed archive evidence, extrema and manual axis excursions per pen. Review direct pen sources, color collisions, visibility and manual axis ranges. Supply the owning screen ID to cross-check stored archive settings and prepare runtime_batches for runtime_archive_check. Includes hidden pens."""
+    return pen_preview.review(expected_revision,trend,screen,read_db,snapshot)
 
 # Deliberately explicit. Newly added tools are never exposed in a restricted profile by default.
 LIMITED_TOOLS={

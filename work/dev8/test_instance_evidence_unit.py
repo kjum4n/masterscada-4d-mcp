@@ -21,13 +21,14 @@ with sqlite3.connect(':memory:') as db:
     write(50)
     assert proof(min_good=2,max_gap_ms=30)['passed']
     assert proof()['gaps_ms']==dict(leading=10,internal=30,trailing=0)
-    write(10)
-    write(10)
+    write(10,value=-99)
+    write(10,value=80)
     write(30,None)
     write(31,1)
     write(32,0,None)
     db.execute('insert into skipped_data_regions values(3,0,?,?)',(ticks(1),ticks(10)))
     a=proof(min_good=4,max_gap_ms=29)
+    assert a['minimum']==a['maximum']==dict(value=12,source_ms=20)
     assert a['records']==7 and a['unique_good']==2 and a['duplicates']==1 and a['invalid']==3
     assert a['issues']==['insufficient_good','invalid_samples','duplicate_timestamps','skipped_regions','gap_over_limit']
     assert a['first_ms']==20 and a['last_ms']==50

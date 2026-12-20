@@ -33,3 +33,27 @@ assert not plan['all_inputs_planned'] and [x['reason'] for x in plan['skipped_pe
 assert not review(rows)['runtime_batches'] and not review([])['all_inputs_planned']
 print('PASS hidden and duplicate pen mapping, disabled, unsupported and unchecked signals')
 print('PASS color and signal conflicts, archives, manual ranges, hidden and missing pens')
+rows[3]['values']['autoscale']=True
+rows[4]['values']['max_y']=1
+rows[8]['values'].update(min_y=-25,max_y=100)
+evidence=[dict(signal=i+20,consumer=True,state='passed',passed=True,archive_id=i,evidence=dict(
+    minimum=dict(value=-10,source_ms=10),maximum=dict(value=99,source_ms=20),unique_good=2)) for i in range(1,9)]
+evidence[5].update(state='failed',passed=False)
+evidence[5]['evidence']['issues']=['gap_over_limit']
+evidence[6].update(state='failed',passed=False,evidence=dict(issues=['insufficient_good']))
+coverage['snapshot']=dict(archive_sha256='a'*64,audit={},signals=evidence)
+result=p.history(review(rows,coverage),dict(items=rows),coverage)
+history=result['history']
+pens=history['pens']
+assert not history['all_archives_passed'] and history['outside_count']==3
+assert pens[0]['outside']==['below','above'] and pens[0]['axis']=='outside'
+assert pens[1]['state']=='unsupported_type' and pens[2]['state']=='disabled'
+assert pens[3]['axis']=='auto' and pens[4]['axis']=='invalid' and pens[6]['axis']=='no_values'
+assert pens[5]['state']=='failed' and not pens[5]['passed'] and pens[5]['issues']==['gap_over_limit']
+assert pens[8]['axis']=='inside_observed' and not pens[8]['visible']
+assert history['series'][0]==dict(archive_id=1,pens=[1,9])
+assert 'observed_outside_axis' in codes(result) and 'archive_window_failed' in codes(result)
+try:p.review('a'*32,9,None,None,snapshot={})
+except p.d.p.ToolError:pass
+else:raise AssertionError('expected screen check')
+print('PASS pinned histories, partial evidence, distinct axis bounds per pen, no fallback to providers')

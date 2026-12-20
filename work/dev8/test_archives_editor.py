@@ -98,6 +98,15 @@ async def run(rev,ids,template,screen,trend,lab,outputs):
                 period=dict(kind='shift',date=start.date().isoformat(),start=start.strftime('%H:%M'),hours=1,offset_minutes=0)
                 report=await review('archive_duty_report',archive='pens',archive_sha256=meta['archive_sha256'],period=period,
                                     channels=[dict(archive_id=channel['archive_id'],label='Fault',max_gap_ms=30000,short_ms=30000)])
+                saved_trend=await review('native_trend_review',expected_revision=updated,screen=screen,trend=trend,
+                    snapshot=dict(archive='pens',archive_sha256=meta['archive_sha256'],audit=window))
+                history=saved_trend['history']
+                assert not history['all_archives_passed'] and len(history['series'])==1
+                assert [r['state'] for r in history['pens']].count('disabled')==2
+                active=next(x for x in history['pens'] if x['passed'])
+                assert active['archive_id']==channel['archive_id'] and active['unique_good']==total
+                assert active['minimum']['value']==0 and active['maximum']['value']==1
+                print('PASS saved trend history, two disabled pens, one binary range',active['axis'],flush=True)
                 row=report['channels'][0]
                 print('Duty on stopped copy',row,flush=True)
                 assert row['active_ms']>0 and row['completed']>=1 and row['short_cycles']>=1 and row['unknown_ms']>0
@@ -149,7 +158,52 @@ async def check_runtime(folder,outputs,batch):
             assert (await call('runtime_archive_check',**batch))==dict(connection='disconnected')
             print('PASS offline trend input confirmed by Runtime, disconnected after shutdown')
             return dict(start_ms=evidence['start_ms'],end_ms=evidence['end_ms'],min_good=2),len(values)
-req=request()
+async def analog_check(rev,level,screen,trend,lab,outputs):
+    import time
+    import native_design as design
+    async with client.connect(profile='design') as (_,call):
+        async def pens(version):
+            return (await call('native_trend_pens',expected_revision=version,trend=trend))['items']
+        old=await pens(rev)
+        item=next(x for x in old if x['values']['source_id']==level)
+        edit=dict(id=item['id'],fields=dict(autoscale=False,min_y=200,max_y=800))
+        preview=await call('native_pen_preview',expected_revision=rev,trend=trend,edits=[edit])
+        assert preview['valid'] and not preview['confirmations'],preview
+        change=dict(expected_revision=rev,batch=preview['batch'])
+        plan=await call('native_design_plan',**change)
+        saved=await call('native_design_apply',**change,plan_id=plan['plan_id'])
+        child=saved['revision']
+        opened=await pens(child)
+        current=next(x for x in opened if x['id']==item['id'])
+        assert all(current['values'][k]==v for k,v in edit['fields'].items())
+        print('PASS manual axis after reopen',edit['fields'],flush=True)
+        if '--runtime' in sys.argv:
+            if os.getenv('MS4D_TRUSTED_TEST_HOST')!='1':raise RuntimeError('Trusted host opt-in required')
+            source=lab/'native'/child/'Examples'
+            with s.stage_from(source,s.digest(source)) as runtime:
+                folder=design.n.st.build(s,runtime)
+                start=int(time.time()*1000)-2000
+                stopped=design.n.demo_bench.run(s,folder,outputs,{'finish':[0,160]}, {},judge=lambda rows:dict(count=len(rows)))
+                assert stopped['stopped'] and not stopped['tag_writes']
+                (lab/'archives').mkdir(exist_ok=True)
+                shutil.copyfile(s.local(folder/'bench/data.db'),lab/'archives/levels.db')
+            async with client.connect(profile='review') as (_,read):
+                meta=await read('archive_items',archive='levels')
+                audit=dict(start_ms=start,end_ms=int(time.time()*1000)+1000,min_good=4)
+                snapshot=dict(archive='levels',archive_sha256=meta['archive_sha256'],audit=audit)
+                result=await read('native_trend_review',expected_revision=child,screen=screen,trend=trend,snapshot=snapshot)
+                field=next(x for x in result['history']['pens'] if x['pen']==item['id'])
+                print('Manual axis evidence',field,flush=True)
+                assert field['outside']==['below','above'] and field['signal']==level and field['unique_good']>=4
+                assert field['minimum']['value']<200 and field['maximum']['value']>800
+        restore=dict(expected_revision=child,target_revision=rev)
+        undo=await call('native_restore_plan',**restore)
+        assert (await call('native_restore_apply',**restore,plan_id=undo['plan_id']))['switched']
+        assert await pens(rev)==old
+        print('PASS original axis and pen order restored',flush=True)
+
+analog='--analog' in sys.argv
+req=request(analog)
 with s.editor_lock():
     src,base=s.checked('baseline')
     with s.stage_from(src,base['sha256']) as stage:
@@ -179,4 +233,5 @@ with s.editor_lock():
             for name in (rev+'.json','active.json'):(lab/'native'/name).write_text(receipt)
             trend=next(x['id'] for x in verified['results'][4] if x['kind']=='trend')
             outputs=[[x['id'],x['name'],x['type']] for x in verified['results'][1]['parameters']]
-            asyncio.run(run(rev,ids,template,verified['results'][2]['id'],trend,lab,outputs))
+            if analog:asyncio.run(analog_check(rev,ids[0],verified['results'][2]['id'],trend,lab,outputs))
+            else:asyncio.run(run(rev,ids,template,verified['results'][2]['id'],trend,lab,outputs))
