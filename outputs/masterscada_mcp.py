@@ -2156,14 +2156,14 @@ def native_logic_compare(expected_revision:str,left_program:StrictInt,right_prog
     return inspect_native.logic_compare(expected_revision,left_program,right_program,depth,bindings)
 
 @server.tool(annotations=READ_ONLY)
-def native_sequence_plan(expected_revision:str,program_id:StrictInt,frames:list[st.Frame],compile_demo:StrictBool=False)->dict:
-    """Preview 1..64 ordered input and expected-output frames for a local FBD or a LAD with one standard block per line. Optional compile_demo builds a disposable imitation copy without starting Runtime. Use program pin names, scan 25..400 and BOOL stimuli."""
-    return native.action('sequence_compile' if compile_demo else 'sequence',expected_revision,program_id,frames=frames)
+def native_sequence_plan(expected_revision:str,program_id:StrictInt,frames:list[st.Frame],compile_demo:StrictBool=False,windows:list[st.TransitionWindow]|None=None)->dict:
+    """Optional windows require one BOOL edge between earliest and latest with continuous observations from start through end. Preview 1..64 ordered input and expected-output frames for a local FBD or a LAD with one standard block per line. Optional compile_demo builds a disposable imitation copy without starting Runtime. Use program pin names, scan 25..400 and BOOL stimuli."""
+    return native.action('sequence_compile' if compile_demo else 'sequence',expected_revision,program_id,frames=frames,windows=windows)
 
 @server.tool()
-def native_sequence_test(expected_revision:str,program_id:StrictInt,frames:list[st.Frame],plan_id:str)->dict:
-    """Opt-in Runtime test of a planned reconstruction with synthetic inputs only. Never starts the source project. Trusted host required, service ports bind all interfaces."""
-    return native.action('sequence_test',expected_revision,program_id,token=plan_id,frames=frames)
+def native_sequence_test(expected_revision:str,program_id:StrictInt,frames:list[st.Frame],plan_id:str,windows:list[st.TransitionWindow]|None=None)->dict:
+    """Repeat frames and optional windows from native_sequence_plan. Opt-in Runtime test of a planned reconstruction with synthetic inputs only. Never starts the source project. Trusted host required, service ports bind all interfaces."""
+    return native.action('sequence_test',expected_revision,program_id,token=plan_id,frames=frames,windows=windows)
 
 if __name__=="__main__":
     main()

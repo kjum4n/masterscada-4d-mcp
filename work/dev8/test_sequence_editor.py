@@ -12,6 +12,11 @@ async def run(rev,ids):
     async with client.connect() as (_,call):
         for program,case in zip(ids,fixtures,strict=True):
             args=dict(expected_revision=rev,program_id=program,frames=case['frames'])
+            timers=case['spec']['name']=='PulseNetwork'
+            if timers:
+                args['windows']=[dict(signal='Delayed',start=35,earliest=39,latest=42,end=43,to=True),
+                                 dict(signal='PulseOut',start=37,earliest=39,latest=42,end=43,to=False),
+                                 dict(signal='HoldOff',start=45,earliest=49,latest=52,end=53,to=False)]
             plan=await call('native_sequence_plan',**args)
             assert plan['checks']==sum(len(r['expect']) for r in case['frames']) and not plan['unverified_outputs']
             print('PASS preview',case['spec']['name'],plan['checks'],flush=True)
@@ -20,13 +25,20 @@ async def run(rev,ids):
                 assert built['compiled'] and not built['runtime_started'] and built['plan_id']==plan['plan_id']
                 assert built['imitation'] and not built['plc_connections']
                 print('PASS compiled without Runtime',case['spec']['name'],flush=True)
+            if '--timers-only' in sys.argv and not timers:continue
             if '--runtime' in sys.argv and ('--lad-only' not in sys.argv or case['spec']['language']=='LAD'):
                 await call('native_sequence_test',**args,plan_id='stale',error='sequence plan mismatch')
+                if timers:
+                    altered=dict(args,windows=args['windows'][:1])
+                    await call('native_sequence_test',**altered,plan_id=plan['plan_id'],error='sequence plan mismatch')
                 proof=await call('native_sequence_test',**args,plan_id=plan['plan_id'])
                 out=proof['runtime']
                 assert proof['compiled'] and not proof['source_project_executed'] and out['stopped'] and not out['tag_writes']
                 failed=[r for r in out['checks'] if not r['passed']]
                 print('Runtime',case['spec']['name'],out['passed_count'],plan['checks'],failed[:5],flush=True)
+                if timers:
+                    print('Edges',out['windows'],flush=True)
+                    assert len(out['windows'])==3 and all(x['passed'] for x in out['windows'])
                 assert out['passed'] and out['passed_count']==plan['checks'],out
 
 fixtures=[json.loads((Path(__file__).parent/file).read_bytes()) for file in ('fbd_timers.json','fbd_counters.json','lad_blocks.json')]

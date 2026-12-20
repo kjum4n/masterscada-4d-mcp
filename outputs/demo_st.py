@@ -30,6 +30,14 @@ class Frame(Model):
     inputs:dict[str,Scalar]=Field(default_factory=dict,max_length=24)
     expect:dict[str,Scalar]=Field(default_factory=dict,max_length=24)
 
+class TransitionWindow(Model):
+    signal:str=Field(min_length=1,max_length=96)
+    start:StrictInt=Field(ge=25,le=399)
+    earliest:StrictInt=Field(ge=26,le=400)
+    latest:StrictInt=Field(ge=26,le=400)
+    end:StrictInt=Field(ge=26,le=400)
+    to:StrictBool
+
 def ports(ins,outs):
     return dict(inputs=ins,outputs=outs)
 STANDARD={

@@ -32,6 +32,32 @@ for name,value in [('free',False),('value','T#-1ms'),('field',None)]:
     bad=copy.deepcopy(graph)
     bad['nodes'][0]['ports'][-1][name]=value
     reject(bad)
+window=dict(signal='Задержка',start=30,earliest=34,latest=36,end=44,to=True)
+def timed(*windows):
+    return v.sequence(graph,[v.n.st.Frame(**f) for f in frames],[v.n.st.TransitionWindow(**w) for w in windows])
+summary,_,judge,stop=timed(window)
+assert stop==49 and summary['windows']==[window]
+def trace(at):
+    return [dict(ScanNo=i,InPin1=True,OutPin1=i>=at) for i in range(30,45)]
+for at,status in [(30,'wrong_initial'),(33,'early'),(34,'passed'),(36,'passed'),(37,'late'),(45,'no_transition')]:
+    out=judge(trace(at))
+    assert out['windows'][0]['status']==status and out['passed']==(status=='passed')
+rows=trace(35)
+for bad,reason in [(rows[1:],'missing'),(rows+[rows[0]],'duplicate'),
+                   ([dict(rows[0],InPin1=False)]+rows[1:],'input_mismatch'),
+                   ([dict(rows[0],OutPin1=0)]+rows[1:],'invalid_value')]:
+    report=judge(bad)
+    assert not report['passed'] and report['passed_count']==1 and report['windows'][0]['invalid'][0]['reason']==reason
+assert judge(rows[::-1])['windows'][0]['status']=='out_of_order'
+rows[9]['OutPin1']=False
+assert judge(rows)['windows'][0]['status']=='unstable'
+for changes in [dict(signal='Кнопка'),dict(earliest=30),dict(latest=46),dict(end=401),dict(to=1),dict(to=False)]:
+    try:timed(dict(window,**changes))
+    except (v.n.ToolError,ValueError):continue
+    raise AssertionError('invalid window accepted')
+try:timed(window,window)
+except v.n.ToolError:pass
+else:raise AssertionError('overlap accepted')
 async def test():
     async with connect() as (_,call):
         args=dict(expected_revision='test',program_id=1,frames=frames)

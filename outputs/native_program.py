@@ -141,7 +141,7 @@ def changes(snapshot,target,value):
     item['value']=value
     return delta,after
 
-def action(mode,revision,program,target=None,value=None,token=None,*,frames=None):
+def action(mode,revision,program,target=None,value=None,token=None,*,frames=None,windows=None):
     if mode in ('test','vector_test','sequence_test'):check(os.getenv('MS4D_TRUSTED_TEST_HOST')=='1','Runtime disabled')
     with store.editor_lock():
         h=head()
@@ -158,8 +158,8 @@ def action(mode,revision,program,target=None,value=None,token=None,*,frames=None
             if mode in ('sequence','sequence_compile','sequence_test'):
                 if __package__:from . import native_vectors
                 else:import native_vectors
-                summary,req,judge,finish=native_vectors.sequence(before,frames)
-                plan=st.digest([store.VERSION,revision,digest,[f.model_dump() for f in frames]])
+                summary,req,judge,finish=native_vectors.sequence(before,frames,windows)
+                plan=st.digest([store.VERSION,revision,digest,[f.model_dump() for f in frames],[w.model_dump() for w in windows or []]])
                 if mode=='sequence':return dict(info,plan_id=plan,compiled=False,**summary)
                 if mode=='sequence_compile':
                     proof=bench(before,(req,judge,finish),compile_only=True)

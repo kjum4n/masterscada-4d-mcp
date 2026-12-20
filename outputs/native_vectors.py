@@ -141,7 +141,50 @@ def vectors(graph):
     preview['influence']=influence(table,list(names.values()))
     return preview,request,judge,frames[-1].scan+18
 
-def sequence(graph,frames):
+def transition_checks(windows,rows,steps,inputs,outputs):
+    if not windows:return []
+    from collections import defaultdict
+    samples=defaultdict(list)
+    for r in rows:
+        if type(r.get('ScanNo')) is int:samples[r['ScanNo']].append(r)
+    expected={}
+    state=dict.fromkeys(inputs.values(),False)
+    events={f.scan:f.inputs for f in steps}
+    for scan in range(25,401):
+        state.update(events.get(scan,{}))
+        expected[scan]=state.copy()
+    results=[]
+    for w in windows:
+        key=outputs[w.signal]
+        invalid=[]
+        values={}
+        for scan in range(w.start,w.end+1):
+            items=samples[scan]
+            if len(items)!=1:reason='missing' if not items else 'duplicate'
+            elif type(items[0].get(key)) is not bool:reason='invalid_value'
+            elif any(items[0].get(k) is not v for k,v in expected[scan].items()):reason='input_mismatch'
+            else:
+                values[scan]=items[0][key]
+                continue
+            invalid.append(dict(scan=scan,reason=reason))
+        changes=[]
+        if invalid:status='incomplete'
+        elif list(values)!=[r['ScanNo'] for r in rows if type(r.get('ScanNo')) is int and w.start<=r['ScanNo']<=w.end]:
+            status='out_of_order'
+        else:
+            changes=[s for s in range(w.start+1,w.end+1) if values[s]!=values[s-1]]
+            if values[w.start]==w.to:status='wrong_initial'
+            elif not changes:status='no_transition'
+            elif len(changes)>1:status='unstable'
+            elif changes[0]<w.earliest:status='early'
+            elif changes[0]>w.latest:status='late'
+            else:status='passed'
+        results.append(dict(**w.model_dump(),status=status,passed=status=='passed',transition_scans=changes,
+                            delay_scans=changes[0]-w.start if len(changes)==1 and status!='wrong_initial' else None,
+                            invalid_count=len(invalid),invalid=invalid[:12]))
+    return results
+
+def sequence(graph,frames,windows=None):
     import re
     lang=graph['language']
     check(lang in ('FBD','LAD') and 1<=len(graph['nodes'])<=24,'select up to 24 standard blocks')
@@ -216,16 +259,29 @@ def sequence(graph,frames):
               'explicit input and expected values required')
         steps.append(n.st.Frame(scan=f.scan,inputs={inputs[k]:v for k,v in f.inputs.items()},
                                 expect={outputs[k]:v for k,v in f.expect.items()}))
+    windows=windows or []
+    check(len(windows)<=16,'at most 16 transition windows')
+    for i,w in enumerate(windows):
+        check(w.signal in outputs and outputs[w.signal] not in counter,'expected BOOL output for transition')
+        check(w.start<w.earliest<=w.latest<=w.end,'invalid transition window')
+        check(not any(x.signal==w.signal and x.start<=w.end and x.end>=w.start for x in windows[:i]),'overlapping windows')
+        for f in frames:
+            if w.signal in f.expect and w.start<=f.scan<=w.end:
+                if f.scan<w.earliest:check(f.expect[w.signal]!=w.to,'expected value contradicts transition')
+                if f.scan>=w.latest:check(f.expect[w.signal]==w.to,'expected value contradicts transition')
     request=n.dg.recipe(spec,frames=steps)
     def judge(rows):
         result=n.dg.evaluate(spec,steps,rows)
+        result['windows']=transition_checks(windows,rows,steps,inputs,outputs)
+        result['passed']=result['passed'] and all(x['passed'] for x in result['windows'])
         labels={v:k for k,v in outputs.items()}
         for r in result['checks']:r['signal']=labels[r['signal']]
         return result
     summary=dict(language=lang,inputs=inputs,outputs=outputs,blocks=blocks,wires=wires,frames=len(frames),
-                 checks=sum(len(x.expect) for x in frames),unverified_outputs=sorted(set(outputs)-{k for x in frames for k in x.expect}),
+                 windows=[w.model_dump() for w in windows],checks=sum(len(x.expect) for x in frames),
+                 unverified_outputs=sorted(set(outputs)-{k for x in frames for k in x.expect}-{w.signal for w in windows}),
                  scope='Reconstructed standard blocks only. Boolean inputs start false. Scan numbers refer to the internal test driver, not controller time.')
-    return summary,request,judge,frames[-1].scan+5
+    return summary,request,judge,max([frames[-1].scan]+[w.end for w in windows])+5
 
 def compare(left,right,bindings=None):
     pins=left['input_pins']
