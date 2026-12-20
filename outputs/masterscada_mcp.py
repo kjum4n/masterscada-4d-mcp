@@ -1785,14 +1785,17 @@ native_alarm_create_plan native_alarm_create_apply native_analog_scales native_a
 native_modbus_map modbus_map_check modbus_map_compare modbus_readdress_preview modbus_table_review""".split()
 }
 
+BENCH_TOOLS="""bench_preflight demo_doctor native_programs native_read native_diagram_compare
+native_logic_vectors native_logic_compare native_sequence_plan native_logic_test native_sequence_test""".split()
+
 def limited_server(profile):
     import asyncio
-    selected=LIMITED_TOOLS[profile] if profile in LIMITED_TOOLS else EDITOR_TOOLS[profile]
+    selected=BENCH_TOOLS if profile=='bench' else (LIMITED_TOOLS[profile] if profile in LIMITED_TOOLS else EDITOR_TOOLS[profile])
     available={tool.name:tool for tool in asyncio.run(server.list_tools())}
     service=MCPServer('masterscada_'+profile,version=store.VERSION)
     for name in selected:
         annotations=available[name].annotations
-        if profile in LIMITED_TOOLS and not (annotations and annotations.read_only_hint):
+        if (profile in LIMITED_TOOLS or (profile=='bench' and name not in ('native_sequence_test','native_logic_test'))) and not (annotations and annotations.read_only_hint):
             raise RuntimeError('unsafe read-only profile entry')
         service.add_tool(globals()[name],annotations=annotations)
     return service
@@ -1800,7 +1803,7 @@ def limited_server(profile):
 def main():
     import argparse,asyncio
     parser=argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument('--profile',choices=('full',*LIMITED_TOOLS,*EDITOR_TOOLS),default='full')
+    parser.add_argument('--profile',choices=('full','bench',*LIMITED_TOOLS,*EDITOR_TOOLS),default='full')
     info=parser.add_mutually_exclusive_group()
     info.add_argument('--list-tools',action='store_true',help='Print the selected catalog as JSON and exit without starting services')
     info.add_argument('--tool-help',metavar='NAME',help='Print one active tool schema as JSON and exit')
@@ -2175,6 +2178,11 @@ def archive_duty_export(archive:str,archive_sha256:str,period:periods.Period,cha
                         report_id:str,format:Literal['both','xlsx','pdf']='both')->dict:
     """Export a reviewed duty report with thresholds and short cycle examples. Repeat archive_duty_report arguments and its report_id. Local static files only."""
     return archive_duty.export(archive,archive_sha256,period,channels,report_id,format)
+
+@server.tool(annotations=READ_ONLY)
+def bench_preflight()->dict:
+    """Check local test opt-in. On opted-in hosts also verify pinned binaries, baseline and fixed service ports without starting Runtime, binding or sending requests."""
+    return native.demo_bench.preflight(store)
 
 if __name__=="__main__":
     main()

@@ -2,6 +2,53 @@
 from pathlib import Path
 import hashlib,json,subprocess,sys,shutil
 
+# This snapshot cannot grant access or replace the live guards in demo_bench_worker.
+def availability(osinfo):
+    try:
+        if any((p.info.get('name') or '').lower() in ('mplc.exe','nginx_imit.exe')
+               for p in osinfo.process_iter(['name'])):
+            return 'already_running',[]
+        busy=sorted({c.laddr.port for c in osinfo.net_connections(kind='inet') if c.laddr and
+                     c.laddr.port in (58141,58142,58143,8045) and c.status not in ('TIME_WAIT','FIN_WAIT2')})
+        return ('occupied' if busy else 'clear'),busy
+    except Exception:
+        return 'unknown',[]
+
+def preflight(store):
+    import os
+    from mcp.server.mcpserver.exceptions import ToolError
+    enabled=os.getenv('MS4D_TRUSTED_TEST_HOST')=='1'
+    status='not_requested'
+    busy=[]
+    checks=dict(opt_in=enabled)
+    if enabled:
+        try:
+            import psutil
+            status,busy=availability(psutil)
+        except ImportError:
+            status='psutil_missing'
+        checks['service_slots']=status=='clear'
+        def verified(f,digest):
+            try:
+                if not f.is_absolute() or f.drive.startswith('\\\\') or f.resolve()!=f or not f.is_file():return False
+                with f.open('rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()==digest
+            except (OSError,ValueError,RuntimeError):return False
+        exe=Path(os.getenv('ProgramFiles',''))/'MPSSoft/MasterSCADA 4D 1.3/bin/Config/MasterPLC/WIN64/mplc.exe'
+        checks['runtime_binary']=verified(exe,'af68a29f56844f7feaa73a3ba531b265930421ab05f844cbc29c577557544378')
+        base=store.lab/'bin/Config/MasterPLC/WIN64'
+        web=base/'nginx/sbin/nginx_imit.exe'
+        if not web.exists():web=base/web.name
+        checks['imitation_binary']=verified(web,'4e2f05c849d130dc5ef5e8716cf1e9d9871599c401981c5bb61b25a6106f4f12')
+        try:
+            store.checked('baseline')
+            checks['baseline']=True
+        except (ToolError,OSError,ValueError,RuntimeError,store.ET.ParseError):
+            checks['baseline']=False
+    blocked=[key for key,v in checks.items() if not v]
+    return dict(opt_in=enabled,checks=checks,blockers=blocked,service_state=status,busy_ports=busy,
+                preflight_passed=not blocked,started=False,
+                scope='Local snapshot only. No service requests, compilation or port reservation. Launch checks run again. Network isolation must be verified separately.')
+
 def evaluate(rows,phases,options):
     pumps=['P'+str(i+1) for i in range(options['pumps'])]
     step=100//options['travel']

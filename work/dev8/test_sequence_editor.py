@@ -9,7 +9,12 @@ s=ms.store
 import demo_diagram as dg
 
 async def run(rev,ids):
-    async with client.connect() as (_,call):
+    async with client.connect(profile='bench') as (_,call):
+        snapshot=await call('bench_preflight')
+        if '--runtime' in sys.argv:
+            print('Bench snapshot',snapshot,flush=True)
+            assert snapshot['preflight_passed'] and not snapshot['started'],snapshot
+        if '--check-only' in sys.argv:return
         for program,case in zip(ids,fixtures,strict=True):
             args=dict(expected_revision=rev,program_id=program,frames=case['frames'])
             timers=case['spec']['name']=='PulseNetwork'
