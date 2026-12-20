@@ -271,6 +271,14 @@ async def run(rev,archive,lab,signals):
                     assert all(x['address_matches']==1 and x['field_path']==path for x in found)
                     assert {x['archive_id'] for x in found}=={x['archive_id'] for x in proof['checks'] if x['field']==path}
                     print('PASS two owners, paged exact field matches prior Runtime receipt',path,flush=True)
+                keys={r['alias']:r['archive_id'] for r in proof['checks']}
+                for path in ('Pressure','FlowRate'):
+                    pair=await search('archive_pair_review',archive='station',archive_sha256=matched['archive_sha256'],
+                                      reference=keys['PumpA'+path],measured=keys['PumpB'+path],audit=window)
+                    print('Closed pair',path,pair['state'],pair['pairs'],pair['outside'],pair['issues'],flush=True)
+                    assert pair['pairs']>=3 and pair['pairs']==pair['exact_time_pairs']
+                    if path=='Pressure':assert pair['passed'] and pair['mean_absolute_error']==0
+                    else:assert pair['state']=='different' and pair['worst']['delta']!=0
             strict=await call('native_instance_archive_map',**query,archive='station',audit=dict(window,max_gap_ms=100))
             assert not strict['passed'] and all('gap_over_limit' in r['evidence']['issues'] for r in strict['bindings'])
             assert matched['checked_catalog'] and matched['profile_fragment']==mapping['profile_fragment']

@@ -789,7 +789,7 @@ class InstanceWindow(p.Strict):
     min_good:StrictInt=Field(default=1,ge=1,le=500000)
     max_gap_ms:StrictInt|None=Field(default=None,ge=1,le=2678400000)
 
-def field_evidence(db,key,window,budget):
+def field_evidence(db,key,window,budget,points=None):
     # Both UTC millisecond endpoints included, as in runtime_archive_check.
     origin=p.ticks(p.datetime(1970,1,1,tzinfo=p.timezone.utc))
     start=origin+window.start_ms*10000
@@ -819,6 +819,7 @@ def field_evidence(db,key,window,budget):
             else:usable=True
         duplicates+=n-1
         if n!=1 or not usable:continue
+        if points is not None:points[t]=value
         if minimum is None or value<minimum['value']:minimum=dict(value=value,source_ms=(t-origin)//10000)
         if maximum is None or value>maximum['value']:maximum=dict(value=value,source_ms=(t-origin)//10000)
         if first is None:first=t
@@ -898,7 +899,7 @@ def check_snapshot(result,owners,project_guid,snapshot):
                             scope='Stored consumers only. Provider history never replaces the consumer signal. Project identifiers do not prove revision identity.')
     return result
 
-def archive_signals(archive,archive_sha256,ids,audit):
+def archive_signals(archive,archive_sha256,ids,audit,collect=None):
     check(1<=len(ids)<=32 and len(set(ids))==len(ids) and all(0<i<2**63 for i in ids),'select 1..32 distinct archive IDs')
     check(0<=audit.end_ms-audit.start_ms<2678400000,'up to 31 days inclusive')
     def read(db):
@@ -912,10 +913,67 @@ def archive_signals(archive,archive_sha256,ids,audit):
             owner,name,path=meta[0]
             check(all(v is None or type(v) is str for v in (name,path)),'invalid archive label')
             signals.append(dict(archive_id=key,parameter=owner,name=name,field_path=path,
-                                **field_evidence(db,key,audit,budget)))
+                                **field_evidence(db,key,audit,budget,None if collect is None else collect.setdefault(key,{}))))
         return dict(signals=signals,passed=all(r['passed'] for r in signals),audit=audit.model_dump())
     result=p.archive_read(p.archive_file(archive),read)
     check(result['archive_sha256']==archive_sha256,'archive changed')
+    return result
+
+def match_ticks(left,right,skew):
+    """Yield only unambiguous mutual nearest samples, without reusing a timestamp."""
+    from bisect import bisect_left
+    def nearest(t,series):
+        i=bisect_left(series,t)
+        if i==0:return 0
+        if i==len(series):return i-1
+        a,b=t-series[i-1],series[i]-t
+        if a!=b:return i-1 if a<b else i
+    if left and right:
+        for i,t in enumerate(left):
+            j=nearest(t,right)
+            if j is not None and abs(right[j]-t)<=skew and nearest(right[j],left)==i:
+                yield t,right[j]
+
+def archive_pair(archive,sha,reference,measured,audit,tolerance,skew,minimum):
+    from decimal import Decimal
+    check(isfinite(tolerance) and 0<=tolerance<=1e15,'absolute tolerance 0..1e15')
+    check(0<=skew<=60000 and 1<=minimum<=250000,'skew 0..60000 ms and minimum 1..250000')
+    values={}
+    result=archive_signals(archive,sha,[reference,measured],audit,collect=values)
+    origin=p.ticks(p.datetime(1970,1,1,tzinfo=p.timezone.utc))
+    a,b=values[reference],values[measured]
+    check(all(abs(v)<=1e15 for series in (a,b) for v in series.values()),'value outside comparison range')
+    limit=Decimal(str(tolerance))
+    pairs=outside=exact=0
+    maximum=worst=None
+    differences=[]
+    total=Decimal(0)
+    max_offset=0
+    for t,u in match_ticks(list(a),list(b),skew*10000):
+        diff=Decimal(str(b[u]))-Decimal(str(a[t]))
+        error=abs(diff)
+        pairs+=1
+        exact+=t==u
+        max_offset=max(max_offset,abs(t-u))
+        total+=error
+        if error>limit:outside+=1
+        if maximum is None or error>maximum or (error>limit and len(differences)<8):
+            row=dict(reference_ms=(t-origin)//10000,measured_ms=(u-origin)//10000,
+                     offset_ms=(u-t)/10000,reference=a[t],measured=b[u],delta=float(diff))
+            if maximum is None or error>maximum:maximum,worst=error,row
+            if error>limit and len(differences)<8:differences.append(row)
+    issues=[]
+    if pairs<minimum:issues.append('insufficient_pairs')
+    if pairs!=len(a) or pairs!=len(b):issues.append('unpaired_samples')
+    if not result['passed']:issues.append('archive_quality')
+    state='different' if outside else 'inconclusive' if issues else 'within_tolerance'
+    result.update(passed=state=='within_tolerance',state=state,issues=issues,complete=not issues,
+                  reference=reference,measured=measured,absolute_tolerance=tolerance,max_skew_ms=skew,min_pairs=minimum,
+                  pairs=pairs,exact_time_pairs=exact,outside=outside,first_deviations=differences,
+                  unpaired_reference=len(a)-pairs,unpaired_measured=len(b)-pairs,
+                  observed_skew_ms=max_offset/10000 if pairs else None,worst=worst,
+                  mean_absolute_error=float(total/pairs) if pairs else None,
+                  scope='Selected unique numeric layer-0 samples only. No interpolation. Agreement does not establish common wiring or continuous coverage.')
     return result
 
 def instance_map(rev,template,ids,instances,archive=None,audit=None):

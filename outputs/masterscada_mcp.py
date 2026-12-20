@@ -1739,7 +1739,7 @@ def native_trend_review(expected_revision:str,trend:StrictInt,screen:StrictInt|N
 
 # Deliberately explicit. Newly added tools are never exposed in a restricted profile by default.
 LIMITED_TOOLS={
-    'archives':"""archive_overview archive_flow_split archive_find archive_items archive_period archive_matrix archive_instance_matrix archive_signal_review
+    'archives':"""archive_overview archive_flow_split archive_find archive_items archive_period archive_matrix archive_instance_matrix archive_pair_review archive_signal_review
 archive_event_journal archive_event_cycles archive_event_context archive_trend_set archive_event_report archive_duty_report
 archive_instance_verify archive_event_thresholds""".split(),
     'runtime':"""runtime_status runtime_read runtime_active_alarms runtime_history
@@ -1772,7 +1772,7 @@ native_screen_report_check native_screen_bindings native_screen_route_diff nativ
 native_library native_library_browse native_programs native_signal_archives native_archive_coverage""".split(),
     'reports':_COMMON_OFFLINE+"""demo_rollback demo_report_preview demo_report_list demo_report_read demo_report_plan demo_report_apply demo_report_pdf
 native_screen_report_check native_screen_bindings native_report_read native_report_template native_report_edit_plan native_report_edit_apply native_report_catalog native_report_sources
-native_period_plan native_period_apply native_period_read archive_overview archive_find archive_items archive_instance_verify archive_flow_split archive_duty_report archive_trend_set archive_event_journal archive_event_cycles archive_event_thresholds archive_event_context archive_event_report archive_event_export archive_duty_export archive_flow_export archive_signal_review archive_period archive_export
+native_period_plan native_period_apply native_period_read archive_overview archive_find archive_items archive_instance_verify archive_flow_split archive_duty_report archive_trend_set archive_event_journal archive_event_cycles archive_event_thresholds archive_event_context archive_event_report archive_event_export archive_duty_export archive_flow_export archive_pair_review archive_signal_review archive_period archive_export
 native_matrix_plan native_matrix_apply native_matrix_read archive_matrix archive_instance_matrix archive_matrix_export
 native_report_compare native_report_batch_plan native_report_batch_apply native_report_audit native_report_replace_preview
 native_report_reference_check native_report_template_preview native_report_binding_check native_report_rewire_plan native_report_rewire_apply
@@ -2249,6 +2249,13 @@ def native_instance_link_review(expected_revision:str,template_id:StrictInt,expe
     """Compare 1..32 instance inputs by template parameter ID against expected source IDs. Explicit null expects no ReadValue link. Report missing, unexpected, crossed and shared sources without editing the project."""
     assets.validate_links(expected)
     return assets.link_review(assets.execute('read',expected_revision,template_id),expected)
+
+@server.tool(annotations=READ_ONLY)
+def archive_pair_review(archive:str,archive_sha256:str,reference:StrictInt,measured:StrictInt,
+                        audit:design.InstanceWindow,absolute_tolerance:StrictInt|StrictFloat=0,
+                        max_skew_ms:StrictInt=0,min_pairs:StrictInt=3)->dict:
+    """Compare two distinct archive IDs on a pinned closed snapshot. Exact raw timestamps by default, optional unique mutual nearest within skew. Skips duplicates and bad quality. Delta is measured minus reference."""
+    return design.archive_pair(archive,archive_sha256,reference,measured,audit,absolute_tolerance,max_skew_ms,min_pairs)
 
 if __name__=="__main__":
     main()
