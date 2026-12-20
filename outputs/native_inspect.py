@@ -563,6 +563,77 @@ def archive_coverage(rev,screens,reports,read_db,trace_sources=False,snapshot=No
                 return design.check_snapshot(result,owners,w.info(h)['project_guid'],snapshot)
             return result
 
+def route_difference(old,new,revision,baseline,screen,offset,limit):
+    from collections import defaultdict
+    def index(rows):
+        result=defaultdict(list)
+        for row in rows:
+            if row['direction'] in ('display','command'):
+                result[row['terminal']].append({k:row.get(k) for k in (
+                    'widget','name','direction','property','signal','owner','owner_name','signal_path')})
+        return result
+    source,target=index(old),index(new)
+    changes=[]
+    patches=[]
+    commands_changed=0
+    ambiguous=0
+    unaffected=0
+    broken=[sum(x['direction'] in ('broken','ambiguous') for x in rows) for rows in (old,new)]
+    for pin in sorted(set(source)|set(target)):
+        a,b=source[pin],target[pin]
+        if max(len(a),len(b))>1:
+            reason='ambiguous_terminal'
+            ambiguous+=1
+        elif not a:reason='added'
+        elif not b:reason='removed'
+        elif a==b:
+            unaffected+=1
+            continue
+        elif a[0]['direction']!=b[0]['direction']:reason='direction_changed'
+        elif a[0]['widget']!=b[0]['widget'] or a[0]['property']!=b[0]['property']:reason='endpoint_changed'
+        elif a[0]['signal']!=b[0]['signal']:
+            reason='signal_changed'
+            if b[0]['direction']=='display' and b[0]['property'] in ('Designer.Font.Text','Designer.Layer.IsVisible'):
+                patches.append(dict(terminal=pin,current_signal=b[0]['signal'],signal=a[0]['signal']))
+        else:reason='metadata_changed'
+        command=any(x['direction']=='command' for x in a+b)
+        commands_changed+=int(command)
+        changes.append(dict(terminal=pin,reason=reason,command=command,before=a[:2],after=b[:2],counts=[len(a),len(b)]))
+    complete=not ambiguous and not any(broken)
+    proposal=None
+    if complete and 2<=len(patches)<=24 and len(patches)==len(changes):
+        if __package__:from . import native_design as design
+        else:import native_design as design
+        try:design.display_plan(new,[design.DisplayPatch(**x) for x in patches])
+        except p.ToolError:pass
+        else:proposal=dict(expected_revision=revision,screen=screen,patches=patches)
+    return dict(revision=revision,baseline=baseline,screen=screen,complete=complete,
+                unchanged=unaffected,changed=len(changes),counts=dict(Counter(c['reason'] for c in changes)),
+                command_changes=commands_changed,commands_unchanged=not commands_changed if complete else None,
+                unresolved_before=broken[0],unresolved_after=broken[1],display_restore_preview=proposal,
+                changes=changes[offset:offset+limit],offset=offset,more=offset+limit<len(changes),
+                scope='Direct display and command routes by terminal, ignoring edge IDs. Missing or repeated terminals are not paired by name. Display proposal requires a separate offline plan.')
+
+def screen_diff(rev,screen,depth,offset,limit,read_db):
+    w.unique([screen])
+    check(1<=depth<=16 and 0<=offset<=1024 and 1<=limit<=32,'invalid screen diff range')
+    with store.editor_lock():
+        active=w.active(rev)
+        base=active
+        meta=w.info(active)
+        seen={rev}
+        for _ in range(depth):
+            parent=base['parent']
+            check(parent and parent not in seen,'missing or cyclic screen history')
+            seen.add(parent)
+            base=w.receipt(parent)[0]
+            prior=w.info(base)
+            check(prior['project_guid']==meta['project_guid'] and prior['name']==meta['name'],'different project')
+        def read(receipt):
+            with n.scratch(n.directory(receipt['revision']),receipt['files']) as job:
+                with read_db(next(n.directory(job).glob('*.fdb'))) as q:return screen_data(q,screen)
+        return route_difference(read(base),read(active),rev,base['revision'],screen,offset,limit)
+
 class ScreenOwner(p.Strict):
     owner:w.Id
     widgets:list[w.Id]=Field(min_length=1,max_length=64)

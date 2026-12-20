@@ -52,12 +52,19 @@ async def run(rev,screen):
         mismatch=await audit(child)
         assert not mismatch['passed'] and mismatch['issue_count']==2 and mismatch['matched_routes']==14
         repair=mismatch['display_swap_preview']
+        diff=await call('native_screen_route_diff',expected_revision=child,screen=screen,limit=1)
+        assert diff['baseline']==rev and diff['changed']==2 and diff['unchanged']==24 and diff['more'],diff
+        assert diff['commands_unchanged'] and diff['counts']=={'signal_changed':2}
+        assert sorted(diff['display_restore_preview']['patches'],key=lambda r:r['terminal'])==sorted(repair['patches'],key=lambda r:r['terminal'])
         verified=await call('native_display_swap_plan',**repair)
         assert verified['verified'] and verified['changed_count']==2 and verified['commands_preserved']==10
         corrected=await call('native_display_swap_apply',**repair,plan_id=verified['plan_id'])
         fixed=corrected['revision']
         assert corrected['commands_preserved']==10 and (await audit(fixed))['passed']
         assert (await call('native_screen_template_check',expected_revision=fixed,**pattern))['passed']
+        baseline=await call('native_screen_route_diff',expected_revision=fixed,screen=screen,depth=2)
+        assert baseline['complete'] and baseline['changed']==0 and baseline['unchanged']==26,baseline
+        print('PASS two changed display sources, no command changes, clean depth-2 comparison',flush=True)
         print('PASS owner review, display correction after reopen, all ten command routes preserved',flush=True)
         for current,target in ((fixed,child),(child,rev)):
             undo=dict(expected_revision=current,target_revision=target)
