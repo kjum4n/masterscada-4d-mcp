@@ -1,5 +1,7 @@
 """Duty totals from a pinned, closed schema 6 archive. No extrapolation."""
 from itertools import groupby
+from math import isfinite
+from typing import Literal
 from pydantic import Field,StrictBool,StrictInt
 if __package__:from . import periods as p
 else:import periods as p
@@ -13,7 +15,7 @@ class Channel(p.Strict):
     max_gap_ms:StrictInt=Field(ge=1,le=86400000)
     short_ms:StrictInt|None=Field(default=None,ge=1,le=86400000)
 
-def samples(db,ch,start,end,budget,stats):
+def samples(db,ch,start,end,budget,stats,*,rate=False):
     key=ch.archive_id
     # Include observations just outside the shift for edge detection and clipping.
     lo,hi=start-ch.max_gap_ms*MS,end+ch.max_gap_ms*MS
@@ -32,11 +34,14 @@ def samples(db,ch,start,end,budget,stats):
         if n>1:stats['duplicate_records']+=n
         elif type(status) is int and status==0x00A80000:stats['shutdowns']+=1
         elif type(status) is not int or status!=0:stats['bad_quality']+=1
+        elif rate:
+            if type(value) in (float,int) and isfinite(value) and abs(value)<=1e15:state=value
+            else:stats['invalid_rate']+=1
         elif type(value) not in (int,float) or value not in (0,1):stats['non_binary']+=1
         else:state=bool(value)==ch.active_high
         yield t,state
 
-def measure(db,ch,start,end,zone,budget):
+def metadata(db,ch,start,end):
     key=ch.archive_id
     meta=db.execute('select itemid from items where id=? limit 2',(key,)).fetchall()
     check(len(meta)==1 and type(meta[0][0]) is int,'unknown or ambiguous archive ID')
@@ -45,6 +50,10 @@ def measure(db,ch,start,end,zone,budget):
                     (key,end+ch.max_gap_ms*MS,start-ch.max_gap_ms*MS)).fetchall()
     check(len(gaps)<=1000 and all(type(a) is type(b) is int and a<=b for a,b in gaps),'invalid skipped regions')
     stats=dict(read=0,inside=0,duplicate_records=0,shutdowns=0,bad_quality=0,non_binary=0,skipped_regions=len(gaps))
+    return meta,gaps,stats
+
+def measure(db,ch,start,end,zone,budget):
+    meta,gaps,stats=metadata(db,ch,start,end)
     elapsed=[0,0]
     last=on=None
     starts=stops=completed=short=idx=0
@@ -105,6 +114,92 @@ def review(key,digest,period,channels):
     if __package__:from . import matrix
     else:import matrix
     result['report_id']=matrix.signature([p.store.VERSION,'duty',key,result])
+    return result
+
+class Split(p.Strict):
+    rate_id:StrictInt=Field(gt=0,lt=2**63)
+    state_id:StrictInt=Field(gt=0,lt=2**63)
+    label:str=Field(min_length=1,max_length=40)
+    unit:str=Field(min_length=1,max_length=12)
+    active_high:StrictBool=True
+    max_rate_gap_ms:StrictInt=Field(ge=1,le=86400000)
+    max_state_gap_ms:StrictInt=Field(ge=1,le=86400000)
+    method:Literal['step','linear']
+    per:Literal['second','minute','hour']
+
+def spans(rows,gaps,start,end,max_ticks):
+    left=start
+    previous=None
+    idx=0
+    for t,y in rows:
+        if previous is not None:
+            a,x=previous
+            while idx<len(gaps) and gaps[idx][1]<a:idx+=1
+            if (x is not None and y is not None and t-a<=max_ticks and t>start and a<end
+                and (idx==len(gaps) or gaps[idx][0]>t)):
+                lo=max(a,start)
+                if lo>left:yield left,lo,None
+                left=min(t,end)
+                yield lo,left,(a,x,t,y)
+        previous=(t,y)
+    if left<end:yield left,end,None
+
+def integrate_pair(rates,states,start,end,method,per):
+    from math import fsum
+    scale=p.TICKS*{'second':1,'minute':60,'hour':3600}[per]
+    amounts={k:[] for k in ['active','inactive','unknown']}
+    duration={k:[0,0] for k in amounts}
+    rate=next(rates)
+    state=next(states)
+    t=start
+    while t<end:
+        right=min(rate[1],state[1])
+        check(rate[0]<=t<right<=end and state[0]<=t,'invalid interval partition')
+        group='unknown' if state[2] is None else 'active' if state[2][1] else 'inactive'
+        duration[group][int(rate[2] is not None)]+=right-t
+        if rate[2] is not None:
+            a,x,b,y=rate[2]
+            mean=x if method=='step' else x+(y-x)*(((t-a)+(right-a))/(2*(b-a)))
+            amounts[group].append(mean*(right-t))
+        t=right
+        if t<end:
+            if rate[1]==t:rate=next(rates)
+            if state[1]==t:state=next(states)
+    by_state={k:dict(amount=fsum(amounts[k])/scale if good else None,rate_observed_ms=good/MS,rate_unknown_ms=bad/MS,
+                     duration_ms=(good+bad)/MS) for k,(bad,good) in duration.items()}
+    observed=sum(good for bad,good in duration.values())
+    return dict(by_state=by_state,observed_amount=fsum(v for group in amounts.values() for v in group)/scale if observed else None,
+                rate_unknown_ms=(end-start-observed)/MS,state_unknown_ms=sum(duration['unknown'])/MS,
+                joint_ms=(observed-duration['unknown'][1])/MS,complete=observed==end-start and not sum(duration['unknown']))
+
+def split_flows(key,digest,period,pairs):
+    check(1<=len(pairs)<=8 and len({q.label.casefold() for q in pairs})==len(pairs),'select 1..8 distinct labels')
+    check(all(q.rate_id!=q.state_id and all(s.isprintable() and s.strip()==s for s in (q.label,q.unit)) for q in pairs),
+          'select different rate and state IDs and plain labels')
+    a,b=p.bounds(period)
+    start,end=p.ticks(a),p.ticks(b)
+    def read(db):
+        budget=[500000]
+        result=[]
+        for q in pairs:
+            rate=Channel(archive_id=q.rate_id,label=q.label,max_gap_ms=q.max_rate_gap_ms)
+            state=Channel(archive_id=q.state_id,label=q.label,max_gap_ms=q.max_state_gap_ms,active_high=q.active_high)
+            _,rg,rs=metadata(db,rate,start,end)
+            _,sg,ss=metadata(db,state,start,end)
+            rs.pop('non_binary')
+            rs['invalid_rate']=0
+            left=spans(samples(db,rate,start,end,budget,rs,rate=True),rg,start,end,q.max_rate_gap_ms*MS)
+            right=spans(samples(db,state,start,end,budget,ss),sg,start,end,q.max_state_gap_ms*MS)
+            values=integrate_pair(left,right,start,end,q.method,q.per)
+            # Exhaust context and enforce the shared sample limit even beyond the reporting boundary.
+            for _ in left:pass
+            for _ in right:pass
+            result.append(dict(**q.model_dump(),**values,rate_context=rs,state_context=ss))
+        return dict(start=a.isoformat(),end_exclusive=b.isoformat(),period=period.model_dump(),duration_ms=(end-start)//MS,
+                    pairs=result,complete=all(x['complete'] for x in result),
+                    scope='Signed rate integral. The left binary state applies until its confirmed next sample. Unknown intervals are separate. No extrapolation.')
+    result=p.archive_read(p.archive_file(key),read)
+    check(result['archive_sha256']==digest,'archive changed')
     return result
 
 def pages(report,fmt):

@@ -32,6 +32,8 @@ async def run(tmp):
         add(2,2*hour//60,0,0x00A80000)
         add(2,13*hour//60,0,32)
         con.execute('insert into skipped_data_regions values(2,0,?,?)',(start+20*hour//60,start+21*hour//60))
+        con.execute("insert into items values(4,40,'Flow',null,null)")
+        for minute in range(0,61,10):add(4,minute*hour//60,minute)
         con.commit()
     with patch.object(client,'entry',target/client.entry.name):
         async with client.connect(profile='review') as (_,call):
@@ -52,13 +54,31 @@ async def run(tmp):
             assert b['starts']==3 and b['completed']==b['stops']==0
             assert b['context']==dict(read=14,inside=14,duplicate_records=2,non_binary=1,shutdowns=1,bad_quality=1,skipped_regions=1)
             assert c['active_ms'] is c['inactive_ms'] is None and c['unknown_ms']==3600000
+            async def split(**kw):
+                test=dict(label='Насос',unit='м³',rate_id=4,state_id=1,max_rate_gap_ms=600000,max_state_gap_ms=1200000,
+                          method='linear',per='minute')
+                return await call('archive_flow_split',archive='station',archive_sha256=digest,period=period,pairs=[dict(test,**kw)])
+            flow=(await split())['pairs'][0]
+            # Integral of t over [0,15) and [22,30) is 320.5
+            assert flow['complete'] and flow['observed_amount']==1800
+            assert flow['by_state']['active']['amount']==320.5 and flow['by_state']['inactive']['amount']==1479.5
+            assert flow['by_state']['unknown']['amount'] is None and flow['joint_ms']==3600000
+            step=(await split(method='step',per='hour'))['pairs'][0]
+            assert step['observed_amount']==25 and step['by_state']['active']['amount']==3.5
+            missing=(await split(max_state_gap_ms=1))['pairs'][0]
+            assert not missing['complete'] and missing['by_state']['unknown']['amount']==1800 and missing['joint_ms']==0
+            gap=(await split(max_rate_gap_ms=1))['pairs'][0]
+            assert gap['observed_amount'] is None and gap['state_unknown_ms']==0 and gap['joint_ms']==0
+            assert gap['by_state']['active']['rate_unknown_ms']==1380000 and gap['rate_unknown_ms']==3600000
+            reverse=(await split(active_high=False))['pairs'][0]
+            assert reverse['by_state']['active']['amount']==1479.5
             inv=(await show(channels=[dict(channels[0],active_high=False)]))['channels'][0]
             assert inv['active_ms']==a['inactive_ms'] and inv['completed']==1
             for kind,hours in [('day',24),('month',744)]:
                 wide=await show(period=dict(kind=kind,date='2025-01-01',offset_minutes=0))
                 assert wide['duration_ms']==hours*3600000 and wide['channels'][0]['starts']==3
             await show(channels=[channels[0]]*2,error='unique channel')
-            await show(channels=[dict(channels[0],archive_id=4)],error='unknown or ambiguous')
+            await show(channels=[dict(channels[0],archive_id=99)],error='unknown or ambiguous')
             await show(archive_sha256='bad',error='archive changed')
             await show(channels=[dict(channels[0],max_gap_ms=0)],error='max_gap_ms')
 

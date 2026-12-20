@@ -107,6 +107,18 @@ async def run(rev,ids,template,screen,trend,lab,outputs):
                 assert active['archive_id']==channel['archive_id'] and active['unique_good']==total
                 assert active['minimum']['value']==0 and active['maximum']['value']==1
                 print('PASS saved trend history, two disabled pens, one binary range',active['axis'],flush=True)
+                rate_key=next(x['archive_id'] for x in meta['items'] if x['parameter']==ids[0])
+                # Use the synthetic ramp as a rate to exercise asynchronous recording, not as an engineering unit conversion.
+                async with client.connect(profile='archives') as (_,inspect):
+                    result=await inspect('archive_flow_split',archive='pens',archive_sha256=meta['archive_sha256'],period=period,
+                        pairs=[dict(label='Synthetic ramp',unit='u',rate_id=rate_key,state_id=channel['archive_id'],
+                                    max_rate_gap_ms=3000,max_state_gap_ms=30000,method='linear',per='second')])
+                split=result['pairs'][0]
+                parts=split['by_state']
+                assert not result['complete'] and split['rate_unknown_ms']>0 and split['state_unknown_ms']>0
+                assert all(parts[k]['amount']>0 for k in ('active','inactive'))
+                assert abs(split['observed_amount']-sum(v['amount'] or 0 for v in parts.values()))<1e-6
+                print('PASS integral of synthetic ramp by Fault state',parts,flush=True)
                 row=report['channels'][0]
                 print('Duty on stopped copy',row,flush=True)
                 assert row['active_ms']>0 and row['completed']>=1 and row['short_cycles']>=1 and row['unknown_ms']>0
