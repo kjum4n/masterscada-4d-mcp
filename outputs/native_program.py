@@ -141,8 +141,8 @@ def changes(snapshot,target,value):
     item['value']=value
     return delta,after
 
-def action(mode,revision,program,target=None,value=None,token=None):
-    if mode in ('test','vector_test'):check(os.getenv('MS4D_TRUSTED_TEST_HOST')=='1','Runtime disabled')
+def action(mode,revision,program,target=None,value=None,token=None,*,frames=None):
+    if mode in ('test','vector_test','sequence_test'):check(os.getenv('MS4D_TRUSTED_TEST_HOST')=='1','Runtime disabled')
     with store.editor_lock():
         h=head()
         check(h['revision']==revision,'stale revision')
@@ -155,6 +155,17 @@ def action(mode,revision,program,target=None,value=None,token=None):
             info=dict(revision=revision,program=program,snapshot_id=digest)
             if mode=='read':return dict(info,diagram=before)
             if mode=='test':return dict(info,**bench(before))
+            if mode in ('sequence','sequence_compile','sequence_test'):
+                if __package__:from . import native_vectors
+                else:import native_vectors
+                summary,req,judge,finish=native_vectors.sequence(before,frames)
+                plan=st.digest([store.VERSION,revision,digest,[f.model_dump() for f in frames]])
+                if mode=='sequence':return dict(info,plan_id=plan,compiled=False,**summary)
+                if mode=='sequence_compile':
+                    proof=bench(before,(req,judge,finish),compile_only=True)
+                    return dict(info,plan_id=plan,**summary,**proof)
+                check(token==plan,'sequence plan mismatch')
+                return dict(info,plan_id=plan,**bench(before,(req,judge,finish)))
             if mode in ('vectors','vector_test'):
                 if __package__:from . import native_vectors
                 else:import native_vectors
@@ -184,7 +195,7 @@ def fixture(d):
     if any(x['type'] in ('TON','TOF','TP','CTU','R_TRIG','F_TRIG') for x in d['nodes']):return native_signals.stateful(d)
     return replay.arithmetic(d)
 
-def bench(d,replay=None):
+def bench(d,replay=None,*,compile_only=False):
     if replay is None:
         req,judge=fixture(d)
         finish=118
@@ -196,6 +207,8 @@ def bench(d,replay=None):
         saved=store.invoke(stage.name,'verify',req)
         check(not saved['changed'],'fixture readback failed')
         folder=st.build(store,stage)
+        if compile_only:
+            return dict(compiled=True,source_project_executed=False,runtime_started=False,plc_connections=0,imitation=True)
         outputs=[[p['id'],p['name'],p['type']] for p in saved['results'][1]['parameters']]
         result=demo_bench.run(store,folder,outputs,{'finish':[0,finish]}, {},judge=judge)
         return dict(scope='isolated reconstruction in Examples',source_project_executed=False,compiled=True,

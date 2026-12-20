@@ -141,6 +141,92 @@ def vectors(graph):
     preview['influence']=influence(table,list(names.values()))
     return preview,request,judge,frames[-1].scan+18
 
+def sequence(graph,frames):
+    import re
+    lang=graph['language']
+    check(lang in ('FBD','LAD') and 1<=len(graph['nodes'])<=24,'select up to 24 standard blocks')
+    check(1<=len(frames)<=64,'select 1..64 frames')
+    inputs={}
+    outputs={}
+    used=set()
+    source={}
+    target={}
+    for pin in graph['pins']:
+        name=pin['name']
+        if pin.get('key') in ('En','EnO'):continue
+        check(name and name.isprintable() and len(name)<=96 and name not in inputs and name not in outputs and
+              pin['id'] not in used,'expected distinct named pins')
+        used.add(pin['id'])
+        if pin['access']=='Input' and pin['type']=='BOOL':
+            source[pin['id']]=inputs[name]='InPin'+str(len(inputs)+1)
+        elif pin['access']=='Output' and pin['type'] in ('BOOL','INT'):
+            target[pin['id']]=outputs[name]='OutPin'+str(len(outputs)+1)
+        else:check(False,'select BOOL inputs and BOOL or counter INT outputs')
+    check(1<=len(inputs)<=12 and 1<=len(outputs)<=12,'select 1..12 inputs and 1..12 outputs')
+    blocks=[]
+    for i,node in enumerate(graph['nodes']):
+        if lang=='LAD':
+            check(node['kind']==P+'PowerLine' and len(node.get('children') or [])==1,'expected one block per LAD line')
+            node=node['children'][0]
+        kind=node.get('type')
+        check(kind in n.dg.GATES and node['kind']==P+('POUTypeUsage.LD' if lang=='LAD' else 'POUTypeUsage'),
+              'unsupported block')
+        pins=node.get('ports') or []
+        ports={x['port']['name']:x for x in pins}
+        required={'En','EnO',*n.dg.GATES[kind],*n.dg.OUT[kind]}
+        if kind in n.dg.TIMERS:required.update(('PT','ET'))
+        if kind in n.dg.COUNTERS:required.add('PV')
+        check(len(pins)==len(ports) and set(ports)==required and ports['En']['free'] and ports['En']['value']=='True',
+              'unsupported port set or enable control')
+        label='Block'+str(i+1)
+        block=dict(type=kind,name=label,x=180+i%4*260,y=100+i//4*245)
+        if kind in n.dg.TIMERS:
+            pt=ports['PT']
+            check(pt['free'] and pt['field']=='pt' and re.fullmatch('T#[1-9][0-9]{0,5}ms',pt['value'] or ''),'select a local PT literal')
+            block['pt_ms']=int(pt['value'][2:-2])
+        if kind in n.dg.COUNTERS:
+            pv=ports['PV']
+            check(pv['free'] and pv['field']=='pv' and re.fullmatch('[1-9][0-9]{0,4}',pv['value'] or ''),'select a local PV literal')
+            block['pv']=int(pv['value'])
+        for key,pin in ports.items():
+            ident=pin['port']['id']
+            check(ident not in used,'duplicate port')
+            used.add(ident)
+            if key in n.dg.GATES[kind]:target[ident]=label+'.'+key
+            if key in n.dg.OUT[kind]:source[ident]=label+'.'+key
+        blocks.append(block)
+    wires=[]
+    for edge in graph['edges']:
+        a=(edge.get('source') or {}).get('id')
+        b=(edge.get('target') or {}).get('id')
+        check(a in source and b in target and edge.get('modifier') in (None,'','None'),'unsupported or broken wire')
+        wires.append(dict(source=source[a],target=target[b]))
+    check(set(inputs.values())<={w['source'] for w in wires},'unused inputs')
+    spec=n.dg.Spec(owner='SequenceBench',name='SequenceTest',language=lang,inputs=list(inputs.values()),
+                   outputs=list(outputs.values()),blocks=blocks,wires=wires)
+    n.dg.validate(spec)
+    counter=n.dg.numeric_outputs(spec)
+    for pin in graph['pins']:
+        if pin['name'] in outputs:
+            check((pin['type']=='INT')==(outputs[pin['name']] in counter),'unexpected output type')
+    steps=[]
+    for f in frames:
+        check(set(f.inputs)<=set(inputs) and set(f.expect)<=set(outputs),'unknown sequence pin')
+        check(all(type(v) is bool for v in f.inputs.values()) and all(v is not None for v in f.expect.values()),
+              'explicit input and expected values required')
+        steps.append(n.st.Frame(scan=f.scan,inputs={inputs[k]:v for k,v in f.inputs.items()},
+                                expect={outputs[k]:v for k,v in f.expect.items()}))
+    request=n.dg.recipe(spec,frames=steps)
+    def judge(rows):
+        result=n.dg.evaluate(spec,steps,rows)
+        labels={v:k for k,v in outputs.items()}
+        for r in result['checks']:r['signal']=labels[r['signal']]
+        return result
+    summary=dict(language=lang,inputs=inputs,outputs=outputs,blocks=blocks,wires=wires,frames=len(frames),
+                 checks=sum(len(x.expect) for x in frames),unverified_outputs=sorted(set(outputs)-{k for x in frames for k in x.expect}),
+                 scope='Reconstructed standard blocks only. Boolean inputs start false. Scan numbers refer to the internal test driver, not controller time.')
+    return summary,request,judge,frames[-1].scan+5
+
 def compare(left,right,bindings=None):
     pins=left['input_pins']
     other=right['input_pins']
