@@ -84,6 +84,25 @@ async def run(tmp):
 
         async with client.connect(profile='reports') as (_,call):
             from openpyxl import load_workbook
+            pair=dict(label='Насос 1',unit='м³',rate_id=4,state_id=1,max_rate_gap_ms=600000,max_state_gap_ms=1200000,
+                      method='linear',per='minute')
+            config=dict(archive='station',archive_sha256=digest,period=period,
+                        pairs=[pair,dict(pair,label='Резервный насос',state_id=2),dict(pair,label='Контур 3',state_id=3)])
+            view=await call('archive_flow_split',**config)
+            assert view['shared_rate_ids']==[4]
+            assert not view['complete'] and view['pairs'][0]['by_state']['active']['amount']==320.5
+            saved_flow=await call('archive_flow_export',**config,report_id=view['report_id'])
+            assert not saved_flow['complete'] and Path(saved_flow['files']['pdf']['file']).read_bytes().startswith(b'%PDF')
+            workbook=load_workbook(saved_flow['files']['xlsx']['file'])
+            assert workbook.sheetnames==['Расход','Покрытие','Параметры']
+            assert 'двойному учёту' in workbook.active['A9'].value
+            assert workbook.active['C5'].value==320.5 and workbook.active['D5'].value==1479.5
+            assert workbook.active['E7'].value==1800 and workbook.active['F5'].value==1800
+            assert workbook.worksheets[1]['B5'].value==3600 and workbook.worksheets[1]['D7'].value==3600
+            assert workbook.worksheets[2]['B5'].value=='4' and workbook.worksheets[2]['E5'].value=='Линейный'
+            assert all(c.data_type!='f' for ws in workbook for row in ws for c in row)
+            workbook.close()
+            await call('archive_flow_export',**dict(config,pairs=[dict(pair,method='step')]),report_id=view['report_id'],error='flow report changed')
             args=dict(archive='station',archive_sha256=digest,period=period,channels=channels)
             saved=await call('archive_duty_export',**args,report_id=data['report_id'])
             assert not saved['complete'] and Path(saved['files']['pdf']['file']).read_bytes().startswith(b'%PDF')

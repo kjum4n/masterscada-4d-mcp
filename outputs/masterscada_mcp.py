@@ -1772,7 +1772,7 @@ native_screen_report_check native_screen_bindings native_screen_route_diff nativ
 native_library native_library_browse native_programs native_signal_archives native_archive_coverage""".split(),
     'reports':_COMMON_OFFLINE+"""demo_rollback demo_report_preview demo_report_list demo_report_read demo_report_plan demo_report_apply demo_report_pdf
 native_screen_report_check native_screen_bindings native_report_read native_report_template native_report_edit_plan native_report_edit_apply native_report_catalog native_report_sources
-native_period_plan native_period_apply native_period_read archive_overview archive_items archive_instance_verify archive_flow_split archive_duty_report archive_trend_set archive_event_journal archive_event_cycles archive_event_thresholds archive_event_context archive_event_report archive_event_export archive_duty_export archive_signal_review archive_period archive_export
+native_period_plan native_period_apply native_period_read archive_overview archive_items archive_instance_verify archive_flow_split archive_duty_report archive_trend_set archive_event_journal archive_event_cycles archive_event_thresholds archive_event_context archive_event_report archive_event_export archive_duty_export archive_flow_export archive_signal_review archive_period archive_export
 native_matrix_plan native_matrix_apply native_matrix_read archive_matrix archive_instance_matrix archive_matrix_export
 native_report_compare native_report_batch_plan native_report_batch_apply native_report_audit native_report_replace_preview
 native_report_reference_check native_report_template_preview native_report_binding_check native_report_rewire_plan native_report_rewire_apply
@@ -2213,6 +2213,12 @@ def archive_overview(data:str|None=None,events:str|None=None)->dict:
 def archive_flow_split(archive:str,archive_sha256:str,period:periods.Period,pairs:list[archive_duty.Split])->dict:
     """Integrate 1..8 signed rates split by binary feedback, with a distinct unknown group. Select time units, interpolation and independent maximum gaps per pair. Pinned closed layer 0 only."""
     return archive_duty.split_flows(archive,archive_sha256,period,pairs)
+
+@server.tool()
+def archive_flow_export(archive:str,archive_sha256:str,period:periods.Period,pairs:list[archive_duty.Split],
+                        report_id:str,format:Literal['both','pdf','xlsx']='both')->dict:
+    """Export a reviewed flow split with signed amounts, joint coverage and calculation parameters. Repeat the arguments and report_id from archive_flow_split."""
+    return archive_duty.export(archive,archive_sha256,period,pairs,report_id,format,flow=True)
 
 if __name__=="__main__":
     main()

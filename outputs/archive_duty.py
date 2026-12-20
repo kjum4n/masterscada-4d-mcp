@@ -195,12 +195,54 @@ def split_flows(key,digest,period,pairs):
             for _ in left:pass
             for _ in right:pass
             result.append(dict(**q.model_dump(),**values,rate_context=rs,state_context=ss))
+        from collections import Counter
+        shared=sorted(k for k,n in Counter(q.rate_id for q in pairs).items() if n>1)
         return dict(start=a.isoformat(),end_exclusive=b.isoformat(),period=period.model_dump(),duration_ms=(end-start)//MS,
-                    pairs=result,complete=all(x['complete'] for x in result),
+                    shared_rate_ids=shared,pairs=result,complete=all(x['complete'] for x in result),
                     scope='Signed rate integral. The left binary state applies until its confirmed next sample. Unknown intervals are separate. No extrapolation.')
     result=p.archive_read(p.archive_file(key),read)
     check(result['archive_sha256']==digest,'archive changed')
+    if __package__:from . import matrix
+    else:import matrix
+    result['report_id']=matrix.signature([p.store.VERSION,'flow split',key,result])
     return result
+
+def flow_pages(report,fmt):
+    title='Расход за '+dict(shift='смену',day='сутки',month='месяц')[report['period']['kind']]
+    summary=[]
+    coverage=[]
+    params=[]
+    for r in report['pairs']:
+        name=r['label']
+        totals=[r['by_state'][k]['amount'] for k in ('active','inactive','unknown')]
+        summary.append(('machine',[name,r['unit'],*totals,r['observed_amount']]))
+        coverage.append(('machine',[name,r['joint_ms']/1000,r['rate_unknown_ms']/1000,r['state_unknown_ms']/1000,
+                                    r['by_state']['unknown']['rate_observed_ms']/1000]))
+        basis={'hour':'час','minute':'минута','second':'секунда'}[r['per']]
+        method='Линейный' if r['method']=='linear' else 'Ступенчатый'
+        params.append(('machine',[name,str(r['rate_id']),str(r['state_id']),int(r['active_high']),
+                                  method,basis,r['max_rate_gap_ms'],r['max_state_gap_ms']]))
+    sheets=[
+        ('Расход',title,['Оборудование','Ед.','Активен','Неактивен','Неизвестно','Всего'],summary,
+         ['Объёмы рассчитаны по показаниям расхода с учётом знака. В итог включены интервалы с неизвестным состоянием.',
+          'Прочерк означает отсутствие пригодного интервала. Итоги по разным единицам не складываются.']),
+        ('Покрытие','Полнота данных в секундах',
+         ['Оборудование','Оба сигнала','Нет замера','Нет состояния','Только расход'],coverage,
+         ['Пропуски двух сигналов могут пересекаться. Время с измеренным расходом равно сумме «Оба сигнала» и «Только расход».',
+          'В столбце «Нет замера» показана длительность пропусков показаний, включая время без обоих сигналов.']),
+        ('Параметры','Параметры расчёта',
+         ['Оборудование','ID расхода','ID состояния','Активный уровень','Метод','Время','Макс. Q, мс','Макс. S, мс'],params,
+         ['Идентификаторы относятся к архивным рядам. Метод применяется к расходу. Состояние удерживается до следующей пригодной точки.',
+          'Q и S обозначают допустимый разрыв между точками расхода и состояния соответственно.'])]
+    if report['shared_rate_ids']:
+        sheets[0][-1].insert(0,'Один ряд расхода используется в нескольких строках. Сложение таких строк приведёт к двойному учёту.')
+    a,b=(p.datetime.fromisoformat(report[k]) for k in ('start','end_exclusive'))
+    period=a.strftime('%d.%m.%Y %H:%M')+'  —  '+b.strftime('%d.%m.%Y %H:%M')+'   UTC'+report['start'][-6:]
+    n=sum(not r['complete'] for r in report['pairs'])
+    return dict(format=fmt,title=title,static_pages=sheets,flow=True,period=period+'   (конец исключён)',
+                source='Архив SHA256  '+report['archive_sha256'][:16]+'     Расчёт  '+report['report_id'][:16],
+                warning=f'Неполное покрытие у {n} из {len(summary)} пар. Итоги относятся только к наблюдаемым интервалам.'
+                        if n else 'Данные обоих сигналов покрывают весь период в пределах заданных разрывов.')
 
 def pages(report,fmt):
     title='Состояния оборудования за '+dict(shift='смену',day='сутки',month='месяц')[report['period']['kind']]
@@ -238,12 +280,12 @@ def pages(report,fmt):
                 warning=f'Неполное покрытие у {count} из {len(summary)} сигналов. Пропуски исключены из длительностей состояний.'
                         if count else 'Все интервалы покрыты в пределах заданных разрывов.')
 
-def export(key,digest,period,channels,report_id,fmt):
+def export(key,digest,period,channels,report_id,fmt,*,flow=False):
     if __package__:from . import matrix_files
     else:import matrix_files
     with p.store.editor_lock():
-        result=review(key,digest,period,channels)
-        check(result['report_id']==report_id,'duty report changed')
-        files=matrix_files.create(pages(result,fmt))
+        result=(split_flows if flow else review)(key,digest,period,channels)
+        check(result['report_id']==report_id,'flow report changed' if flow else 'duty report changed')
+        files=matrix_files.create((flow_pages if flow else pages)(result,fmt))
         return dict(report_id=report_id,archive_sha256=digest,complete=result['complete'],
                     files={k:p.write_artifact('proofs',k,data) for k,data in files.items()})

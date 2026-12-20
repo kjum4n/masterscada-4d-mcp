@@ -55,6 +55,8 @@ def workbook(s):
                                          indent=1,wrap_text=kind in ('info','header'),shrink_to_fit=kind not in ('info','header'))
                 if isinstance(val,(float,int)):
                     cell.number_format=('#,##0' if type(val) is int else '#,##0.0000') if 'static_pages' in s else '#,##0.000'
+                    if s.get('flow') and type(val) is float and (abs(val)>=1e8 or 0<abs(val)<0.0001):
+                        cell.number_format='0.00000E+00'
     out=BytesIO()
     book.save(out)
     return out.getvalue()
@@ -94,6 +96,8 @@ def document(s):
                 txt='—' if v is None else f'{v:,.3f}'.replace(',',' ').replace('.',',') if isinstance(v,(int,float)) else v
                 if 'static_pages' in s:
                     if type(v) is int:txt=str(v)
+                    elif s.get('flow') and type(v) is float and (abs(v)>=1e8 or 0<abs(v)<0.0001):
+                        txt=format(v,'.5g').replace('.',',')
                     elif type(v) is float:txt=f'{v:.4f}'.rstrip('0').rstrip('.').replace('.',',')
                 scale=min(size,(w-12)/max(.01,pdfmetrics.stringWidth(txt,font,1)))
                 parts=[txt]
