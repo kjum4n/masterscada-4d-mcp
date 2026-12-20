@@ -19,6 +19,12 @@ async def run(rev,screen):
         pattern=dict(screen=screen,template_owner=a['owner'],candidate_owner=b['owner'],pairs=pairs)
         check=await call('native_screen_template_check',expected_revision=rev,**pattern)
         assert check['passed'] and check['matched']==8,check
+        groups=[dict(owner=a['owner'],widgets=[q['template'] for q in pairs]),
+                dict(owner=b['owner'],widgets=[q['candidate'] for q in pairs])]
+        async def audit(revision):
+            return await call('native_screen_owner_check',expected_revision=revision,screen=screen,groups=groups)
+        initial=await audit(rev)
+        assert initial['passed'] and initial['matched_routes']==16 and initial['display_swap_preview'] is None
         print('PASS template commands and displays',flush=True)
         def patch(left,right):
             return dict(terminal=left['terminal'],current_signal=left['signal'],signal=right['signal'])
@@ -43,9 +49,21 @@ async def run(rev,screen):
         noop=dict(expected_revision=child,screen=screen,patches=[patch(new[a['name']],new[a['name']])])
         nop=await call('native_display_swap_plan',**noop)
         assert not (await call('native_display_swap_apply',**noop,plan_id=nop['plan_id']))['saved']
-        undo=dict(expected_revision=child,target_revision=rev)
-        restore=await call('native_restore_plan',**undo)
-        assert (await call('native_restore_apply',**undo,plan_id=restore['plan_id']))['switched']
+        mismatch=await audit(child)
+        assert not mismatch['passed'] and mismatch['issue_count']==2 and mismatch['matched_routes']==14
+        repair=mismatch['display_swap_preview']
+        verified=await call('native_display_swap_plan',**repair)
+        assert verified['verified'] and verified['changed_count']==2 and verified['commands_preserved']==10
+        corrected=await call('native_display_swap_apply',**repair,plan_id=verified['plan_id'])
+        fixed=corrected['revision']
+        assert corrected['commands_preserved']==10 and (await audit(fixed))['passed']
+        assert (await call('native_screen_template_check',expected_revision=fixed,**pattern))['passed']
+        print('PASS owner review, display correction after reopen, all ten command routes preserved',flush=True)
+        for current,target in ((fixed,child),(child,rev)):
+            undo=dict(expected_revision=current,target_revision=target)
+            restore=await call('native_restore_plan',**undo)
+            assert (await call('native_restore_apply',**undo,plan_id=restore['plan_id']))['switched']
+            assert (await audit(target))['passed']==(target==rev)
         assert data==await call('native_screen_bindings',expected_revision=rev,screen=screen,limit=100)
         print('PASS swapped two indicators, preserved 10 commands, refused command and stale source, no-op and rollback')
 _,steps=ms.scenario_steps('station')

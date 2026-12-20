@@ -563,6 +563,67 @@ def archive_coverage(rev,screens,reports,read_db,trace_sources=False,snapshot=No
                 return design.check_snapshot(result,owners,w.info(h)['project_guid'],snapshot)
             return result
 
+class ScreenOwner(p.Strict):
+    owner:w.Id
+    widgets:list[w.Id]=Field(min_length=1,max_length=64)
+
+def owner_index(groups):
+    check(1<=len(groups)<=16 and len(set(g.owner for g in groups))==len(groups),'select 1..16 distinct equipment owners')
+    index={widget:g.owner for g in groups for widget in g.widgets}
+    check(len(index)==sum(len(g.widgets) for g in groups) and len(index)<=128,'select up to 128 distinct widgets')
+    return index
+
+def owner_review(rows,index,rev,screen):
+    issues=[]
+    checked=0
+    expected=[]
+    candidates={}
+    broken=sum(r['direction'] in ('broken','ambiguous') for r in rows)
+    selected={}
+    for r in rows:
+        if r['direction'] not in ('display','command') or r['widget'] not in index:continue
+        selected.setdefault(r['widget'],[]).append(r)
+        path=tuple((x['type'],x['name']) for x in r['signal_path'])
+        if r['direction']=='display' and path:
+            candidates.setdefault((r['owner'],r['property'],path),[]).append(r['signal'])
+    for widget,owner in index.items():
+        pins=selected.get(widget,[])
+        if not pins:issues.append(dict(widget=widget,expected_owner=owner,reason='no_direct_route'))
+        for r in pins:
+            if not r['owner'] or not r['signal_path']:reason='unknown_owner_or_path'
+            elif owner!=r['owner']:reason='wrong_owner'
+            else:
+                checked+=1
+                continue
+            issues.append(dict(widget=widget,expected_owner=owner,actual_owner=r['owner'],direction=r['direction'],
+                               terminal=r['terminal'],signal=r['signal'],reason=reason))
+            if (reason=='wrong_owner' and len(pins)==1 and r['direction']=='display' and
+                r['property'] in ('Designer.Font.Text','Designer.Layer.IsVisible')):
+                path=tuple((x['type'],x['name']) for x in r['signal_path'])
+                match=candidates.get((owner,r['property'],path),[])
+                if len(match)==1 and match[0]!=r['signal']:
+                    expected.append(dict(terminal=r['terminal'],current_signal=r['signal'],signal=match[0]))
+    proposal=None
+    if not broken and len(expected)==len(issues) and 2<=len(expected)<=24:
+        if __package__:from . import native_design as design
+        else:import native_design as design
+        try:design.display_plan(rows,[design.DisplayPatch(**x) for x in expected])
+        except p.ToolError:pass
+        else:proposal=dict(expected_revision=rev,screen=screen,patches=expected)
+    return dict(revision=rev,screen=screen,checked_widgets=len(index),matched_routes=checked,
+                passed=not issues and not broken,unresolved_screen_connections=broken,
+                issues=issues[:64],issue_count=len(issues),truncated=len(issues)>64,display_swap_preview=proposal,
+                scope='Explicit owner expectations only. Check field roles separately. A proposed display permutation requires native_display_swap_plan and independent review. Never proposes command changes.')
+
+def screen_owners(rev,screen,groups,read_db):
+    w.unique([screen])
+    index=owner_index(groups)
+    with store.editor_lock():
+        h=w.active(rev)
+        with n.scratch(n.directory(rev),h['files']) as job:
+            with read_db(next(n.directory(job).glob('*.fdb'))) as q:
+                return owner_review(screen_data(q,screen),index,rev,screen)
+
 class WidgetPair(p.Strict):
     template:w.Id
     candidate:w.Id
