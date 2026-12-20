@@ -58,7 +58,7 @@ def compare(db,item,start,end):
     base=dict(alias=item.alias,instance_id=item.instance_id,field=item.field,expected=item.records)
     if len(ids)!=1:return dict(base,passed=False,issues=['ambiguous_field' if ids else 'missing_field'])
     key=ids[0][0]
-    check(type(key) is int and key>0,'invalid archive key')
+    if not p.unambiguous_id(db,key):return dict(base,passed=False,issues=['ambiguous_archive_id'])
     epoch=116444736000000000
     lo,hi=epoch+start*10000,epoch+(end+1)*10000
     rows=db.execute("""select source_time,value,status_code from data_raw where archive_itemid=? and layer=0
@@ -132,8 +132,7 @@ def preflight(key,digest,fragment,reference=None):
                 elif len(found)>1:issues.append('ambiguous_field')
                 else:
                     i=found[0][0]
-                    check(type(i) is int and i>0,'invalid archive key')
-                    if len(db.execute('select 1 from items where id=? limit 2',(i,)).fetchall())!=1:
+                    if not p.unambiguous_id(db,i):
                         issues.append('ambiguous_archive_id')
                     else:archive_id=i
             if reference:

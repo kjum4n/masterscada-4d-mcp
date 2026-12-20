@@ -195,6 +195,10 @@ def archive_read(path,reader,*,events=False):
             return dict(result,archive_sha256=digest,project_guid=props['ProjectID2'])
     except sqlite3.Error as e:raise ToolError('Cannot read SQLite archive or query budget exceeded') from e
 
+def unambiguous_id(db,key):
+    check(type(key) is int and key>0,'invalid archive key')
+    return len(db.execute('select 1 from items where id=? limit 2',(key,)).fetchall())==1
+
 def items(key,offset,limit):
     check(0<=offset<=100000 and 1<=limit<=100,'invalid pagination')
     def read(db):

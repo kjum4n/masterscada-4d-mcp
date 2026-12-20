@@ -76,6 +76,14 @@ async def run(tmp):
             await review(dict(frag,instance_archives={'Bad':[2,'Flow.X']}),error='instance_archives')
             await review(dict(frag,url='unused'),error='url')
             await verify(receipt=dict(receipt,start_ms=1100),error='receipt changed')
+            change("insert into items values(111,999,'Other',null,null,'Spare')")
+            overlap=await verify()
+            assert not overlap['passed'] and overlap['checks'][0]['issues']==['ambiguous_archive_id']
+            assert all(r['passed'] for r in overlap['checks'][1:])
+            duplicate=await review(archive_sha256=overlap['archive_sha256'])
+            assert duplicate['checks'][0]['issues']==['ambiguous_archive_id']
+            change("delete from items where itemid=999")
+            assert (await verify())['passed']
             change('update data_raw set value=value+1 where archive_itemid=111')
             change('update data_raw set source_time=source_time+10000 where archive_itemid=121')
             change('update data_raw set status_code=1 where archive_itemid=122')

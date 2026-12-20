@@ -46,6 +46,10 @@ with sqlite3.connect(':memory:') as db:
          patch.object(d.p,'archive_file',return_value='test'),patch.object(d.p,'archive_read',side_effect=archive):
         def lookup():return d.instance_map('r',99,[1,2],owners,'test')
         assert [r['state'] for r in lookup()['bindings']]==['matched','not_found','not_found','not_found']
+        db.execute("insert into items values(3,70,'Other')")
+        reject(lookup)
+        db.execute("delete from items where itemid=70")
+        assert lookup()['bindings'][0]['state']=='matched'
         gid='b'
         reject(lookup)
 async def run():

@@ -995,13 +995,14 @@ def instance_map(rev,template,ids,instances,archive=None,audit=None):
             for owner in instances:
                 for field in fields:
                     found=db.execute('select id from items where itemid=? and path=? collate binary limit 2',(owner,field))
-                    matched[owner,field]=[row[0] for row in found]
+                    keys=[row[0] for row in found]
+                    if len(keys)==1:check(p.unambiguous_id(db,keys[0]),'duplicate archive ID')
+                    matched[owner,field]=keys
             proof={}
             if audit is not None:
                 budget=[500000]
                 for key,keys in matched.items():
                     if len(keys)!=1:continue
-                    check(type(keys[0]) is int and keys[0]>0,'invalid archive key')
                     proof[key]=field_evidence(db,keys[0],audit,budget)
             return dict(matches=matched,proof=proof)
         with store.editor_lock():
