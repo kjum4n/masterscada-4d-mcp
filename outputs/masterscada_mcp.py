@@ -2147,15 +2147,17 @@ def native_screen_route_diff(expected_revision:str,screen:StrictInt,depth:Strict
     return inspect_native.screen_diff(expected_revision,screen,depth,offset,limit,read_db)
 
 @server.tool(annotations=READ_ONLY)
-def archive_event_report(archive:str,archive_sha256:str,period:periods.Period,selection:event_history.Selection|None=None)->dict:
-    """Summarize up to 5000 archived transitions and 200 groups over a local shift, day or month. Selection may filter severity, item IDs and message only. Distinguish incomplete pairs and overlapping alarms."""
-    return event_history.alarm_report(archive,archive_sha256,period,selection)
+def archive_event_report(archive:str,archive_sha256:str,period:periods.Period,selection:event_history.Selection|None=None,
+                         repeat_rule:event_history.RepeatRule|None=None)->dict:
+    """Set repeat_rule for per-item peak counts and shortest return gaps. Summarize up to 5000 archived transitions and 200 groups over a local shift, day or month. Selection may filter severity, item IDs and message only. Distinguish incomplete pairs and overlapping alarms."""
+    return event_history.alarm_report(archive,archive_sha256,period,selection,repeat_rule)
 
 @server.tool()
 def archive_event_export(archive:str,archive_sha256:str,period:periods.Period,report_id:str,
-                         selection:event_history.Selection|None=None,format:Literal['both','xlsx','pdf']='both')->dict:
+                         selection:event_history.Selection|None=None,format:Literal['both','xlsx','pdf']='both',
+                         repeat_rule:event_history.RepeatRule|None=None)->dict:
     """Export the pinned event report to local static Excel/PDF files. Supply the same period, filters and archive hash used for the report preview."""
-    return event_history.alarm_export(archive,archive_sha256,period,selection,report_id,format)
+    return event_history.alarm_export(archive,archive_sha256,period,selection,report_id,format,repeat_rule)
 
 @server.tool(annotations=READ_ONLY)
 def native_diagram_compare(expected_revision:str,program_ids:list[StrictInt],depth:StrictInt=1,offset:StrictInt=0,limit:StrictInt=25)->dict:

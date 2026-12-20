@@ -96,6 +96,23 @@ async def test(root):
             await call('archive_event_export',**args,selection=dict(item_ids=[101]),
                        report_id=report['report_id'],error='event report changed')
             await call('archive_event_report',**args,selection=dict(start_ms=0,stop_ms=1),error='calendar period')
+            rules=dict(interval_ms=1,min_count=2)
+            extended=await call('archive_event_report',**args,repeat_rule=rules)
+            assert dict(extended['repeats'],archive_sha256=extended['archive_sha256'],project_guid=extended['project_guid'])==frequent
+            assert extended['totals']==report['totals']
+            assert extended['report_id']!=report['report_id'] and 'repeats' not in report
+            await call('archive_event_export',**args,repeat_rule=dict(rules,interval_ms=2),
+                       report_id=extended['report_id'],error='event report changed')
+            files=await call('archive_event_export',**args,report_id=extended['report_id'],repeat_rule=rules)
+            book=load_workbook(files['files']['xlsx']['file'])
+            assert len(book.sheetnames)==2 and book.worksheets[1]['F5'].value=='Да'
+            assert book.worksheets[1]['F6'].value=='Нет' and book.worksheets[1]['G6'].value=='—'
+            book.close()
+            none=dict(args,selection=dict(min_severity=10),repeat_rule=rules)
+            absent=await call('archive_event_report',**none)
+            assert absent['repeats']['total_groups']==0
+            empty_pdf=await call('archive_event_export',**none,report_id=absent['report_id'],format='pdf')
+            assert Path(empty_pdf['files']['pdf']['file']).read_bytes().startswith(b'%PDF')
             monthly=await call('archive_event_report',**dict(args,period=dict(args['period'],kind='month')))
             assert monthly['totals']==report['totals'] and monthly['report_id']!=report['report_id']
             empty=await call('archive_event_report',**args,selection=dict(min_severity=7))

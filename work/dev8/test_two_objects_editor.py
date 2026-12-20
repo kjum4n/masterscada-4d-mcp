@@ -72,10 +72,19 @@ async def test(rev,sources,signals,lab):
                 async with client.connect(profile='reports') as (_,report):
                     first=cycles['cycles'][-1]['activated']
                     period=dict(kind='shift',date=first[:10],start=first[11:13]+':00',hours=12,offset_minutes=0)
-                    preview=await report('archive_event_report',**pin,period=period)
+                    rule=dict(interval_ms=12000,min_count=2)
+                    preview=await report('archive_event_report',**pin,period=period,repeat_rule=rule)
+                    assert preview['repeats']['groups_over_threshold']==2
                     assert preview['totals']['paired']==cycles['paired_count'] and len(preview['groups'])==2
                     assert preview['totals']['overlap_ms']==cycles['overlap_ms']
-                    saved=await report('archive_event_export',**pin,period=period,report_id=preview['report_id'])
+                    saved=await report('archive_event_export',**pin,period=period,report_id=preview['report_id'],repeat_rule=rule)
+                    from openpyxl import load_workbook
+                    book=load_workbook(saved['files']['xlsx']['file'])
+                    sheet=book.worksheets[1]
+                    assert sheet['B5'].value!=sheet['B6'].value and sheet['E5'].value==sheet['E6'].value==2
+                    assert sheet['G5'].value>0 and sheet['G6'].value>0
+                    book.close()
+                    print('PASS two distinct item rows in repeat section',flush=True)
                     assert set(saved['files'])=={'xlsx','pdf'} and saved['totals']==preview['totals']
                     print('PASS closed event report, PDF and XLSX',saved['totals'],flush=True)
         undo=dict(expected_revision=child,target_revision=rev)
