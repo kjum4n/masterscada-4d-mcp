@@ -305,6 +305,60 @@ def change_defaults(revision,template,settings,plan_id=None):
                         saved=saved,verified=True,changes=edits,instances=len(before['instances']),effects=impacts,
                         scope='Observed direct instance values after reopening the copy. An unchanged value alone does not prove an explicit override.')
 
+class ExpectedLink(st.Model):
+    instance:StrictInt=Field(gt=0,lt=2**63)
+    parameter:StrictInt=Field(gt=0,lt=2**63)
+    source:StrictInt|None=Field(gt=0,lt=2**63)
+
+def validate_links(expected):
+    check(1<=len(expected)<=32 and len({(x.instance,x.parameter) for x in expected})==len(expected),
+          'select 1..32 distinct instance and parameter pairs')
+
+def link_review(data,expected):
+    from collections import Counter
+    validate_links(expected)
+    check(data.get('template') and not data['truncated'],'select a complete template')
+    items={x['id']:x for x in data['instances']}
+    fields={x['id']:x for x in data['template']['parameters']}
+    check(len(items)==len(data['instances']) and len(fields)==len(data['template']['parameters']),'ambiguous IDs')
+    rows=[]
+    targets=set()
+    consumers=defaultdict(list)
+    desired=Counter(x.source for x in expected if x.source is not None)
+    for x in expected:
+        instance=items.get(x.instance)
+        origin=fields.get(x.parameter)
+        check(instance and instance['local'] and origin,'unknown local instance or template field')
+        matches=[f for f in instance['parameters'] if f['name']==origin['name']]
+        check(len(matches)==1 and sum(f['name']==origin['name'] for f in fields.values())==1,'ambiguous field')
+        f=matches[0]
+        check(f['type']==origin['type'] and f['type'] in eq.BASIC and f.get('shape') is None,'expected matching scalar types')
+        key=f['id']
+        check(key not in targets and key!=x.source,'duplicate or self reference')
+        targets.add(key)
+        actual=f['sources']
+        check(all(type(i) is int and i>0 for i in actual),'unexpected source metadata')
+        for i in set(actual):consumers[i].append(key)
+        if len(actual)>1:state='ambiguous'
+        elif not actual:state='missing' if x.source is not None else 'matched'
+        elif x.source is None:state='unexpected'
+        elif actual[0]!=x.source:state='mismatch'
+        else:state='matched'
+        rows.append(dict(instance=x.instance,parameter=x.parameter,target=key,field_name=f['name'],
+                         instance_name=instance['name'],type=f['type'],expected=x.source,actual=actual,state=state))
+    shared=[dict(source=i,targets=links,expected=all(r['expected']==i for r in rows if r['target'] in links))
+            for i,links in sorted(consumers.items()) if len(links)>1]
+    crossed=[]
+    for i,a in enumerate(rows):
+        for b in rows[i+1:]:
+            if (a['state']==b['state']=='mismatch' and a['actual']==[b['expected']] and b['actual']==[a['expected']]
+                and all(desired[k]==len(consumers[k])==1 for k in (a['expected'],b['expected']))):
+                crossed.append([a['target'],b['target']])
+    counts=Counter(r['state'] for r in rows)
+    return dict(revision=data['revision'],template=data['template']['id'],passed=counts['matched']==len(rows),
+                counts=dict(counts),checks=rows,shared_sources=shared,crossed_pairs=crossed,
+                scope='Only selected local ReadValue inputs. Compares IDs, not physical signal meaning. No link changes or provider substitution.')
+
 def transfer_settings(data,parameters,targets,source=None,replace_distinct=False):
     check(data.get('template') and not data['truncated'],'select a complete template')
     check(1<=len(parameters)<=16 and len(set(parameters))==len(parameters) and

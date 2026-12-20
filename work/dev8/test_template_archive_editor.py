@@ -148,6 +148,14 @@ async def run(rev,archive,lab,signals):
                 name='ScanNo' if field['type']=='INT' else ('Raw' if obj['name']=='PumpA' else 'Level')
                 feeds.append(dict(source=signals[name]['id'],target=field['id']))
         link=dict(expected_revision=base,template_id=template_id,feeds=feeds)
+        field_ids={x['name']:x['id'] for x in installed['template']['parameters']}
+        sources={x['target']:x['source'] for x in feeds}
+        expect=[dict(instance=obj['id'],parameter=field_ids[f['name']],source=sources[f['id']])
+                for obj in installed['instances'] for f in obj['parameters']]
+        async def review(version,items=expect):
+            return await call('native_instance_link_review',expected_revision=version,template_id=template_id,expected=items)
+        assert (await review(base))['counts']=={'missing':4}
+        assert (await review(base,[dict(x,source=None) for x in expect]))['passed']
         proposal=await call('native_instance_link_plan',**link)
         assert proposal['verified'] and not proposal['saved'] and proposal['added']==4
         saved=await call('native_instance_link_apply',**link,plan_id=proposal['plan_id'])
@@ -158,6 +166,13 @@ async def run(rev,archive,lab,signals):
         linked=await call('native_object_library',expected_revision=base,template_id=template_id)
         devices=linked['instances']
         assert {x['id']:x['sources'] for obj in devices for x in obj['parameters']}=={r['target']:[r['source']] for r in feeds}
+        result=await review(base)
+        assert result['passed'] and result['counts']=={'matched':4}
+        assert len(result['shared_sources'])==1 and result['shared_sources'][0]['expected']
+        swap={signals['Level']['id']:signals['Raw']['id'],signals['Raw']['id']:signals['Level']['id']}
+        crossed=await review(base,[dict(x,source=swap.get(x['source'],x['source'])) for x in expect])
+        assert crossed['counts']=={'matched':2,'mismatch':2} and len(crossed['crossed_pairs'])==1
+        print('PASS four feeds, shared counter and simulated pair inversion on reopened model',flush=True)
         print('PASS local template inputs, four links after reopen, repeated plan',flush=True)
     measures=[dict(label='Volume',unit='m3',op='flow',method='linear',per='hour',max_gap_seconds=60),
               dict(label='Pressure',unit='bar',op='mean')]
@@ -283,6 +298,8 @@ async def run(rev,archive,lab,signals):
         assert (await call('native_restore_apply',**undo,plan_id=token['plan_id']))['switched']
         old=await call('native_object_library',expected_revision=archived,template_id=template_id)
         assert old['instances']==installed['instances']
+        assert (await review(archived))['counts']=={'missing':4}
+        print('PASS all four feeds missing again after rollback',flush=True)
         undo=dict(expected_revision=archived,target_revision=parent)
         token=await call('native_restore_plan',**undo)
         assert (await call('native_restore_apply',**undo,plan_id=token['plan_id']))['switched']

@@ -1749,7 +1749,7 @@ runtime_alarm_history runtime_alarm_summary runtime_event_context runtime_archiv
 runtime_archive_compare runtime_threshold_review runtime_task_statistics runtime_scale_read
 runtime_scale_check runtime_alarm_cycles runtime_event_archive_state runtime_alarm_check runtime_archive_check runtime_archive_paths runtime_quality_review runtime_state_summary runtime_feedback_review runtime_counter_review runtime_filter_preview runtime_trend_compare runtime_alarm_repeats runtime_alarm_journal runtime_trend_table runtime_period_preview runtime_change_preview runtime_matrix_preview""".split(),
     'review':"""project_info find_objects object_links demo_doctor demo_status demo_history demo_overview demo_find demo_inspect demo_connections demo_lint
-native_programs native_read native_diagram_compare native_logic_vectors native_logic_trace logic_table_check native_logic_compare native_sequence_plan native_algorithm_read native_algorithm_diagnose native_object_library native_instance_link_plan native_instance_settings_preview native_dependencies native_library native_library_browse
+native_programs native_read native_diagram_compare native_logic_vectors native_logic_trace logic_table_check native_logic_compare native_sequence_plan native_algorithm_read native_algorithm_diagnose native_object_library native_instance_link_review native_instance_link_plan native_instance_settings_preview native_dependencies native_library native_library_browse
 native_project_scan native_signal_impact native_history archive_overview archive_find archive_items archive_instance_verify archive_flow_split archive_duty_report archive_trend_set archive_event_journal archive_event_cycles archive_event_thresholds archive_event_context archive_event_report native_journal_review native_archive_template_plan native_design_catalog native_design_read native_design_schema native_design_journal
 native_report_catalog native_report_read native_report_sources native_report_processing_check native_report_binding_check native_report_reference_check native_report_filter_review native_report_compare native_report_audit
 native_screen_report_check native_screen_bindings native_screen_route_diff native_screen_owner_check native_popup_routes native_screen_pair_suggest native_screen_pattern_preview native_screen_grid_preview native_screen_layout_review native_screen_template_check native_trend_pens native_pen_theme native_instance_archive_map native_template_archives native_pen_axis_preview native_trend_review native_signal_archives native_archive_coverage native_analog_scales native_alarm_bindings
@@ -1766,7 +1766,7 @@ demo_diagram_catalog demo_diagram_preview demo_fbd_plan demo_lad_plan demo_diagr
 demo_block_create_plan demo_block_list demo_block_patch_plan demo_block_patch_apply
 native_programs native_read native_diagram_compare native_logic_vectors native_logic_trace logic_table_check native_logic_compare native_sequence_plan native_edit_plan native_edit_apply native_patch_plan native_layout_plan native_patch_apply
 native_enum_plan native_enum_apply native_library native_library_browse native_algorithm_read native_algorithm_diagnose native_algorithm_plan native_algorithm_apply""".split(),
-    'objects':_COMMON_OFFLINE+"""native_object_library native_object_plan native_object_apply
+    'objects':_COMMON_OFFLINE+"""native_object_library native_instance_link_review native_object_plan native_object_apply
 native_archive_template_plan native_archive_template_apply native_instance_link_plan native_instance_link_apply native_template_defaults_plan native_template_defaults_apply native_instance_archive_map native_template_archives native_template_archive_plan native_template_archive_apply native_instance_settings_preview native_equipment_screen native_equipment_panel_plan native_equipment_panel_apply
 native_screen_report_check native_screen_bindings native_screen_route_diff native_screen_owner_check native_screen_template_check native_screen_pair_suggest native_screen_layout_review
 native_library native_library_browse native_programs native_signal_archives native_archive_coverage""".split(),
@@ -2243,6 +2243,12 @@ def archive_find(archive:str,text:str='',owner_ids:list[StrictInt]|None=None,fie
                  kind:Literal['all','direct','field']='all',limit:StrictInt=25,cursor:str|None=None,archive_sha256:str|None=None)->dict:
     """Search a closed archive by literal case-insensitive name or path, owner item IDs and exact field path. To continue, repeat filters, limit, archive_sha256 and next_cursor as cursor."""
     return periods.find_items(archive,text,owner_ids,field_path,kind,limit,cursor,archive_sha256)
+
+@server.tool(annotations=READ_ONLY)
+def native_instance_link_review(expected_revision:str,template_id:StrictInt,expected:list[assets.ExpectedLink])->dict:
+    """Compare 1..32 instance inputs by template parameter ID against expected source IDs. Explicit null expects no ReadValue link. Report missing, unexpected, crossed and shared sources without editing the project."""
+    assets.validate_links(expected)
+    return assets.link_review(assets.execute('read',expected_revision,template_id),expected)
 
 if __name__=="__main__":
     main()
